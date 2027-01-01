@@ -34,13 +34,14 @@ Open the address that it prints. `npm run build` makes a `dist` folder that you 
 - **Light on the ground is what a guard or camera can see.** Walls block it. Crates hide you while you crouch, and so do tall ferns, unless the guard is almost on top of you.
 - **Noise** shows as a ring. Walking is heard nearby, and further on metal floors. Crouching is silent. Heavy rain muffles everything outdoors.
 - **Guards** investigate what they hear, then go back to work. If they are sure, they raise the alarm, chase and shoot.
+- **The drain channel** in the turbine hall fills and empties when you turn a valve. Full, it hides you and keeps guards out, but your boots stay wet and noisy for ten seconds. Dry, it is a sunken path that guards can use too.
 - **The alarm** ends after 14 seconds out of sight.
 - **The pistol** starts with six rounds and is very loud. It stops an unaware guard in one hit, an alert one in two, and it breaks cameras.
 - **Yellow and blue passes** open doors of the same colour. **Telephones** save your progress.
 
 ## Change things
 
-- `src/level/orrin.txt` is the map, one character per square metre. `src/sim/level.ts` lists the solid characters. `f` is ferns, `,` and `_` are concrete and metal floor.
+- `src/level/orrin.txt` is the map, one character per square metre. `src/sim/level.ts` lists the solid characters. `f` is ferns, `,` and `_` are concrete and metal floor, `w` and `s` are the drain channel and its steps, and `v` is a valve.
 - `src/level/orrin.ts` holds guard routes, cameras, items and telephone lines.
 - `src/sim/tuning.ts` holds speeds, sight, noise, damage and alarm time.
 - `src/sim` is the game itself and knows nothing about graphics. `src/view` draws it, and `src/sound.ts` plays it.

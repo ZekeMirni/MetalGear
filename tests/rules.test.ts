@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { centre, dist } from "../src/sim/level";
 import { DT, room, run, walk } from "./helpers";
+import { TUNING as T } from "../src/sim/tuning";
 
 const OPEN = `
 ##############
@@ -217,5 +218,77 @@ describe("moving", () => {
       expect(sim.level.circleFits(sim.player.pos, 0.3)).toBe(true);
     }
     expect(dist(sim.player.pos, centre([6, 5]))).toBeLessThan(13);
+  });
+});
+
+describe("the drain channel", () => {
+  const CHANNEL = `
+    ###########
+    #.........#
+    #....v....#
+    #...sss...#
+    #...www...#
+    #...www...#
+    #...www...#
+    #...sss...#
+    #....@....#
+    #.........#
+    ###########`;
+  const guards = [{ route: [[1, 1]] }];
+
+  it("is entered by its steps and hides whoever is in the water", () => {
+    const sim = room(CHANNEL, { guards });
+    sim.guards[0].pos = centre([1, 5]);
+    sim.guards[0].facing = Math.PI / 2;
+    walk(sim, [5, 5]);
+    expect(dist(sim.player.pos, centre([5, 5]))).toBeLessThan(0.2);
+    expect(sim.swimming()).toBe(true);
+    expect(sim.guards[0].canSee(sim)).toBe(false);
+    run(sim, 2, { x: -1 });
+    expect(sim.level.tile(sim.player.pos.x, sim.player.pos.z)).toBe("w");
+    sim.player.pos = centre([2, 5]);
+    run(sim, 2, { x: 1 });
+    expect(sim.level.tile(sim.player.pos.x, sim.player.pos.z)).toBe(".");
+  });
+
+  it("leaves boots wet, so that even crouched steps are heard for a while", () => {
+    const sim = room(CHANNEL);
+    walk(sim, [5, 5], [5, 8]);
+    run(sim, 0.1, { crouch: true });
+    expect(run(sim, 1, { x: 1 }).some((event) => event.type === "step")).toBe(true);
+    run(sim, T.wetTime);
+    expect(run(sim, 1, { x: -1 }).some((event) => event.type === "step")).toBe(false);
+  });
+
+  it("drains with the valve key, which guards hear, and then lets them in", () => {
+    const sim = room(CHANNEL, { guards, items: [{ kind: "blue", at: [5, 5] }] });
+    const across = (): number => {
+      const path = sim.level.findPath(centre([5, 1]), centre([5, 5]));
+      return dist(path[path.length - 1] ?? centre([5, 1]), centre([5, 5]));
+    };
+    sim.player.pos = centre([5, 1]);
+    expect(run(sim, 0.1, { act: true }).some((event) => event.type === "locked")).toBe(true);
+    expect(across()).toBeGreaterThan(1);
+    sim.player.valve = true;
+    run(sim, 0.1, { act: true });
+    expect(sim.guards[0].state).not.toBe("calm");
+    sim.guards[0].stun();
+    run(sim, T.flowTime + 1);
+    expect(sim.water).toBe(0);
+    expect(across()).toBeLessThan(0.2);
+    walk(sim, [3, 1], [3, 3], [4, 3], [5, 3], [5, 5]);
+    expect(sim.player.blue).toBe(true);
+  });
+
+  it("hides a crouched player close to the side of the dry channel", () => {
+    const sim = room(CHANNEL, { guards });
+    sim.level.flooded = false;
+    sim.water = 0;
+    sim.player.pos = centre([4, 5]);
+    sim.guards[0].pos = centre([1, 5]);
+    sim.guards[0].facing = Math.PI / 2;
+    expect(sim.guards[0].canSee(sim)).toBe(true);
+    sim.player.crouched = true;
+    expect(sim.guards[0].canSee(sim)).toBe(false);
   });
 });

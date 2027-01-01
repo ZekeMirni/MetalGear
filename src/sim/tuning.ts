@@ -3,6 +3,7 @@ export const TUNING = {
   walkSpeed: 4.2,
   crouchSpeed: 2.1,
   wallSpeed: 1.9,
+  wadeSpeed: 2.1,
   radius: 0.32,
   eyeStanding: 1.55,
   eyeCrouched: 0.8,
@@ -13,6 +14,9 @@ export const TUNING = {
 
   stepNoise: 4.5,
   metalStepNoise: 7,
+  /** Steps in wet boots, even when crouching. */
+  wetStepNoise: 3.5,
+  valveNoise: 8,
   pebbleNoise: 10,
   pebbleRange: 8,
   shotNoise: 24,
@@ -32,6 +36,10 @@ export const TUNING = {
   guardHalfAngle: 32,
   /** A crouched player in ferns is only noticed from this close. */
   fernSight: 1.8,
+  /** Seconds that boots stay wet and noisy after leaving the water. */
+  wetTime: 10,
+  /** Seconds the channel takes to fill or drain. */
+  flowTime: 6,
   guardPause: 1.4,
   guardShotRange: 10,
   guardShotEvery: 1.1,

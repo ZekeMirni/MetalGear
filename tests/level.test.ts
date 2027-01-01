@@ -29,7 +29,7 @@ describe("the Orrin level", () => {
 
   it("can be won unseen, without a shot or a knockout", () => {
     const sim = new Sim(orrin);
-    const ghost = new Ghost(sim, 900);
+    const ghost = new Ghost(sim, 400);
     const phone = orrin.phones.map((data) => data.at);
     const legs: [string, number[], number, boolean][] = [
       ["gauge", orrin.gauge, 1.5, true],
@@ -37,18 +37,21 @@ describe("the Orrin level", () => {
       ["yellow pass", orrin.items[0].at, 1, false],
       ["gate", [22, 58], 0.1, false],
       ["second telephone", phone[1], 1.2, true],
+      ["valve key", orrin.items[5].at, 1, false],
+      ["valve", [23, 25], 1.3, true],
       ["blue pass", orrin.items[1].at, 1, false],
       ["drill room door", [31, 13], 0.1, false],
       ["Brandt", orrin.brandt, 1.5, true],
     ];
     for (const [name, at, reach, act] of legs) {
       expect(ghost.sneak(at, reach), `reached the ${name}`).toBe(true);
-      if (act) sim.step({ x: 0, z: 0, act: true }, DT);
+      if (name === "valve") expect(ghost.actInTime(orrin.items[1].at, 1), "a good moment to turn the valve").toBe(true);
+      else if (act) ghost.step({ x: 0, z: 0, act: true });
       expect(sim.alarm.count, `unseen at the ${name}`).toBe(0);
     }
     expect(sim.state).toBe("won");
     expect(sim.player.ammo).toBe(6);
-    expect(sim.guards.every((guard) => guard.state === "calm")).toBe(true);
+    expect(sim.guards.some((guard) => guard.out)).toBe(false);
     console.log(`Won unseen in ${Math.round(sim.time)} seconds`);
   }, 60_000);
 

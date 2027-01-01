@@ -41,9 +41,10 @@ export class Hud {
     (find("health").firstElementChild as HTMLElement).style.width = `${Math.max(0, player.health)}%`;
     find("health").classList.toggle("low", player.health < 45);
     this.set("ammo", `${player.ammo} rounds`);
-    this.set("passes", [player.yellow && "Yellow pass", player.blue && "Blue pass"].filter(Boolean).join(", "));
-    this.set("stance", player.hidden ? "Hidden" : sim.concealed() ? "Crouched, hidden in ferns"
-      : player.wall ? "Against the wall" : player.crouched ? "Crouched, silent" : "Standing");
+    this.set("passes", [player.yellow && "Yellow pass", player.blue && "Blue pass", player.valve && "Valve key"].filter(Boolean).join(", "));
+    this.set("stance", player.hidden ? "Hidden" : sim.swimming() ? "In the water, hard to see" : sim.concealed() ? "Crouched, hidden in ferns"
+      : player.wall ? "Against the wall" : player.wet > 0 ? "Wet boots: every step is heard"
+      : player.crouched ? "Crouched, silent" : "Standing");
     const prompt = sim.prompt();
     this.set("prompt", prompt ? `E   ${prompt.text}` : "");
     const area = sim.level.area(player.pos);

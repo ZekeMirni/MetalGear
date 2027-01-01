@@ -2,10 +2,10 @@
 
 export interface Vec { x: number; z: number }
 
-export type ItemKind = "yellow" | "blue" | "ammo";
+export type ItemKind = "yellow" | "blue" | "valve" | "ammo";
 
 export interface PhoneData { at: number[]; lines: string[] }
-export interface ItemData { kind: ItemKind; at: number[]; rounds?: number }
+export interface ItemData { kind: ItemKind; at: number[]; rounds?: number; /** Said when it is picked up. */ lines?: string[] }
 export interface CameraData { at: number[]; facing: number }
 
 export interface LevelData {
@@ -24,8 +24,11 @@ export interface LevelData {
 
 /** Height in metres of each solid tile. Anything under 1.5 can be seen and shot over. */
 export const SOLID_HEIGHT: Record<string, number> = {
-  "#": 3, L: 2.4, H: 2.5, T: 3.5, R: 1.9, C: 2.6, M: 2.6, o: 2, Y: 2.5, B: 2.5, c: 1.1, t: 0.9, "~": 0,
+  "#": 3, L: 2.4, H: 2.5, T: 3.5, R: 1.9, C: 2.6, M: 2.6, o: 2, Y: 2.5, B: 2.5, c: 1.1, t: 0.9, v: 1.1, "~": 0,
 };
+
+/** How far the floor of the drain channel lies below everything else. "w" is the channel, "s" the steps at its ends. */
+export const CHANNEL_DEPTH = 1.2;
 
 export const dist = (a: Vec, b: Vec): number => Math.hypot(a.x - b.x, a.z - b.z);
 export const centre = (tile: number[]): Vec => ({ x: tile[0] + 0.5, z: tile[1] + 0.5 });
@@ -35,6 +38,8 @@ const DIRECTIONS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], 
 export class Level {
   readonly width: number;
   readonly height: number;
+  /** Whether the drain channel is full. Guards keep out of the water. */
+  flooded = true;
   private readonly tiles: string[][];
 
   constructor(readonly data: LevelData) {
@@ -49,6 +54,32 @@ export class Level {
 
   solid(x: number, z: number): boolean {
     return this.tile(x, z) in SOLID_HEIGHT;
+  }
+
+  /** Height of the ground. Only the drain channel and its steps are lower than the rest. */
+  ground(x: number, z: number): number {
+    const tile = this.tile(x, z);
+    if (tile === "w") return -CHANNEL_DEPTH;
+    if (tile !== "s") return 0;
+    const along = z - Math.floor(z);
+    return -CHANNEL_DEPTH * (this.tile(x, z + 1) === "w" ? along : 1 - along);
+  }
+
+  inWater(at: Vec): boolean {
+    return this.flooded && this.tile(at.x, at.z) === "w";
+  }
+
+  /** Whether a tile stops someone standing on another kind of tile. The channel is only entered by its steps. */
+  private stops(x: number, z: number, from: string, swims: boolean): boolean {
+    if (this.solid(x, z)) return true;
+    const tile = this.tile(x, z);
+    if (tile === "w") return (from !== "w" && from !== "s") || (this.flooded && !swims);
+    return from === "w" && tile !== "s";
+  }
+
+  /** Whether someone can step from one tile to the next one beside it. */
+  passable(x: number, z: number, toX: number, toZ: number, swims: boolean): boolean {
+    return !this.stops(toX, toZ, this.tile(x, z), swims);
   }
 
   area(at: Vec): LevelData["areas"][number] {
@@ -84,10 +115,10 @@ export class Level {
     return best;
   }
 
-  circleFits(at: Vec, radius: number): boolean {
+  circleFits(at: Vec, radius: number, swims = true, from = this.tile(at.x, at.z)): boolean {
     for (let z = Math.floor(at.z - radius); z <= at.z + radius; z++) {
       for (let x = Math.floor(at.x - radius); x <= at.x + radius; x++) {
-        if (!this.solid(x, z)) continue;
+        if (!this.stops(x, z, from, swims)) continue;
         const dx = at.x - Math.max(x, Math.min(at.x, x + 1));
         const dz = at.z - Math.max(z, Math.min(at.z, z + 1));
         if (dx * dx + dz * dz < radius * radius) return false;
@@ -99,10 +130,11 @@ export class Level {
   /** Moves a circle and slides it along whatever it touches. */
   slide(from: Vec, dx: number, dz: number, radius: number): Vec {
     const to = { x: from.x + dx, z: from.z + dz };
+    const kind = this.tile(from.x, from.z);
     for (let pass = 0; pass < 2; pass++) {
       for (let z = Math.floor(to.z - radius); z <= to.z + radius; z++) {
         for (let x = Math.floor(to.x - radius); x <= to.x + radius; x++) {
-          if (!this.solid(x, z)) continue;
+          if (!this.stops(x, z, kind, true)) continue;
           const px = to.x - Math.max(x, Math.min(to.x, x + 1));
           const pz = to.z - Math.max(z, Math.min(to.z, z + 1));
           const gap = Math.hypot(px, pz);
@@ -113,7 +145,7 @@ export class Level {
         }
       }
     }
-    return this.circleFits(to, radius - 0.01) ? to : from;
+    return this.circleFits(to, radius - 0.01, true, kind) ? to : from;
   }
 
   /**
@@ -134,7 +166,7 @@ export class Level {
     let enter = 0;
     while (enter < 1) {
       const leave = Math.min(nextX, nextZ, 1);
-      const tall = SOLID_HEIGHT[this.tile(x, z)] ?? 0;
+      const tall = SOLID_HEIGHT[this.tile(x, z)] ?? ("ws".includes(this.tile(x, z)) ? -CHANNEL_DEPTH : 0);
       const low = fromHeight + (toHeight - fromHeight) * (toHeight < fromHeight ? leave : enter);
       if (tall > low) return enter;
       if (nextX < nextZ) {
@@ -154,9 +186,11 @@ export class Level {
     return this.trace(from, fromHeight, to, toHeight) >= 1;
   }
 
-  /** Path for a guard, ending as close to the goal as the open doors allow. */
+  /** Path for a guard, ending as close to the goal as open doors and water allow. */
   findPath(from: Vec, goal: Vec): Vec[] {
     const width = this.width;
+    // A guard caught by rising water may wade out of it.
+    const swims = this.inWater(from);
     const start = Math.floor(from.z) * width + Math.floor(from.x);
     const gx = Math.floor(goal.x);
     const gz = Math.floor(goal.z);
@@ -180,7 +214,7 @@ export class Level {
       const x = node % width;
       const z = Math.floor(node / width);
       for (const [dx, dz] of DIRECTIONS) {
-        if (this.solid(x + dx, z + dz) || this.solid(x + dx, z) || this.solid(x, z + dz)) continue;
+        if ([[x + dx, z + dz], [x + dx, z], [x, z + dz]].some(([toX, toZ]) => !this.passable(x, z, toX, toZ, swims))) continue;
         const next = (z + dz) * width + x + dx;
         const total = cost.get(node)! + Math.hypot(dx, dz);
         if (total < (cost.get(next) ?? Infinity)) {
@@ -194,15 +228,15 @@ export class Level {
     for (let node: number | undefined = nearest; node !== undefined && node !== start; node = cameFrom.get(node)) {
       tiles.unshift({ x: (node % width) + 0.5, z: Math.floor(node / width) + 0.5 });
     }
-    return this.straighten(from, tiles);
+    return this.straighten(from, tiles, swims);
   }
 
-  private straighten(from: Vec, path: Vec[]): Vec[] {
+  private straighten(from: Vec, path: Vec[], swims: boolean): Vec[] {
     const result: Vec[] = [];
     let at = from;
     for (let i = 0; i < path.length;) {
       let far = i;
-      while (far + 1 < path.length && this.walkable(at, path[far + 1])) far++;
+      while (far + 1 < path.length && this.walkable(at, path[far + 1], swims)) far++;
       at = path[far];
       result.push(at);
       i = far + 1;
@@ -210,11 +244,11 @@ export class Level {
     return result;
   }
 
-  private walkable(from: Vec, to: Vec): boolean {
+  private walkable(from: Vec, to: Vec, swims: boolean): boolean {
     const steps = Math.ceil(dist(from, to) / 0.25);
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      if (!this.circleFits({ x: from.x + (to.x - from.x) * t, z: from.z + (to.z - from.z) * t }, 0.35)) return false;
+      if (!this.circleFits({ x: from.x + (to.x - from.x) * t, z: from.z + (to.z - from.z) * t }, 0.35, swims)) return false;
     }
     return true;
   }

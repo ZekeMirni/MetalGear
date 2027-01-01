@@ -57,7 +57,7 @@ export class Guard {
       if (off > (T.guardHalfAngle * Math.PI) / 180) return false;
     }
     const height = player.crouched ? T.eyeCrouched : T.eyeStanding;
-    return sim.level.clear(this.pos, EYE, player.pos, height);
+    return sim.level.clear(this.pos, EYE + sim.level.ground(this.pos.x, this.pos.z), player.pos, height + sim.level.ground(player.pos.x, player.pos.z));
   }
 
   step(sim: Sim, dt: number): void {
@@ -125,6 +125,11 @@ export class Guard {
     }
     this.wounded = true;
     this.goTo(sim, sim.player.pos);
+  }
+
+  /** The channel has filled or drained, so the way may have changed. */
+  reroute(sim: Sim): void {
+    if (!this.out) this.path = sim.level.findPath(this.pos, this.goal);
   }
 
   private notice(sim: Sim, dt: number): void {

@@ -25,16 +25,23 @@ export const orrin: LevelData = {
     { at: [38, 34], lines: [
       "TAMSIN: The lake is far higher than they publish. I'm going in.",
       "HANNE: Someone has been leaving doors open in the turbine hall. Look for the drill room.",
-      "HANNE: You'll want a blue pass. The control office should have one.",
+      "HANNE: The control office is in the north-west corner. Start there.",
     ] },
   ],
   brandt: [34, 5],
   items: [
     { kind: "yellow", at: [37, 67] },
-    { kind: "blue", at: [6, 8] },
+    { kind: "blue", at: [26, 20], lines: [
+      "TAMSIN: Fresh drill holes down here, one every metre. Somebody is letting water out of this dam, not in.",
+      "TAMSIN: And a blue pass. That should open the drill room.",
+    ] },
     { kind: "ammo", at: [38, 53], rounds: 4 },
     { kind: "ammo", at: [9, 81], rounds: 2 },
     { kind: "ammo", at: [39, 29], rounds: 2 },
+    { kind: "valve", at: [6, 8], lines: [
+      "TAMSIN: The duty log says somebody dropped a blue pass in the drain channel, and it's still there.",
+      "TAMSIN: This key fits the channel valves. If I drain it, I can walk in and pick the pass up.",
+    ] },
   ],
   guards: [
     { route: [[22, 107], [22, 96], [10, 97], [9, 105]] },

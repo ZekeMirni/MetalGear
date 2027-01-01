@@ -13,6 +13,7 @@ const MAX_LIGHTS = 9;
 
 /** Surfaces for everything that is not a model. Each texture covers 4 by 4 metres. */
 export class Materials {
+  private waves: Texture | null = null;
   private readonly cache = new Map<string, PBRMaterial>();
 
   constructor(private readonly scene: Scene, private readonly assets: Assets) {
@@ -55,12 +56,13 @@ export class Materials {
     });
   }
 
-  water(): PBRMaterial {
-    return this.keep("water", (material) => {
+  water(opacity = 1): PBRMaterial {
+    return this.keep(`water ${opacity}`, (material) => {
       material.albedoColor = Color3.FromHexString("#1b3a35").toLinearSpace();
       material.roughness = 0.12;
       material.metallic = 0;
-      material.bumpTexture = this.ripples();
+      material.bumpTexture = this.waves ??= this.ripples();
+      material.alpha = opacity;
     });
   }
 

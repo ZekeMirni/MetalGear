@@ -13,7 +13,7 @@ const byName = (files: Record<string, unknown>): Map<string, string> =>
 const MODELS = byName(import.meta.glob([
   "../../assets/models/*.glb",
   // Made for later levels.
-  "!**/dam_wall.glb", "!**/railing.glb", "!**/pipe.glb",
+  "!**/dam_wall.glb", "!**/pipe.glb",
 ], { eager: true, query: "?url", import: "default" }));
 const TEXTURES = byName(import.meta.glob("../../assets/textures/*.webp", { eager: true, query: "?url", import: "default" }));
 

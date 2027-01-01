@@ -20,6 +20,7 @@ export type SimEvent =
   | { type: "shot"; from: Vec; to: Vec; byPlayer: boolean }
   | { type: "takedown" | "curious"; at: Vec }
   | { type: "hurt" | "alarm" | "calm" | "empty" | "won" | "lost" | "hide" }
+  | { type: "valve"; at: Vec; filling: boolean }
   | { type: "door"; tiles: Vec[] }
   | { type: "locked"; text: string }
   | { type: "pickup"; index: number; text: string }
@@ -31,6 +32,8 @@ export interface Checkpoint {
   ammo: number;
   yellow: boolean;
   blue: boolean;
+  valve: boolean;
+  flooded: boolean;
   gaugeRead: boolean;
   phonesUsed: number[];
   itemsTaken: number[];
@@ -63,6 +66,9 @@ export class Sim {
     ammo: T.startAmmo,
     yellow: false,
     blue: false,
+    valve: false,
+    /** Seconds left of wet, noisy boots. */
+    wet: 0,
     /** Direction out of the wall the player is pressed against. */
     wall: null as Vec | null,
     /** Which way the player last slid along it. The camera looks ahead that way. */
@@ -73,10 +79,13 @@ export class Sim {
   state: "playing" | "won" | "lost" = "playing";
   time = 0;
   gaugeRead = false;
+  /** How full the drain channel is, from 0 to 1. */
+  water = 1;
   phonesUsed: number[] = [];
   checkpoint: Checkpoint;
   events: SimEvent[] = [];
 
+  private filling = true;
   private seed = 1;
   private stepTimer = 0;
   private pullAway = 0;
@@ -98,6 +107,9 @@ export class Sim {
       this.player.ammo = from.ammo;
       this.player.yellow = from.yellow;
       this.player.blue = from.blue;
+      this.player.valve = from.valve;
+      this.level.flooded = this.filling = from.flooded;
+      this.water = from.flooded ? 1 : 0;
       this.gaugeRead = from.gaugeRead;
       this.phonesUsed = [...from.phonesUsed];
     }
@@ -124,9 +136,13 @@ export class Sim {
     return this.time % (T.rainDry + T.rainHeavy) >= T.rainDry;
   }
 
-  /** Crouching in tall ferns. */
+  /** Up to the neck in water, or crouching in tall ferns. */
   concealed(): boolean {
-    return this.player.crouched && this.level.tile(this.player.pos.x, this.player.pos.z) === "f";
+    return this.swimming() || this.player.crouched && this.level.tile(this.player.pos.x, this.player.pos.z) === "f";
+  }
+
+  swimming(): boolean {
+    return this.level.inWater(this.player.pos);
   }
 
   objective(): string {
@@ -134,7 +150,10 @@ export class Sim {
     if (!this.phonesUsed.includes(0)) return "Reach the field telephone in the workers' camp";
     if (!this.player.yellow) return "Find a yellow pass in the site office";
     if (!this.phonesUsed.includes(1)) return "Get through the gate and cross the intake yard";
-    if (!this.player.blue) return "Find a blue pass in the turbine hall";
+    if (!this.player.blue) {
+      if (!this.player.valve) return "Search the control office, north-west in the turbine hall";
+      return this.filling ? "Drain the channel in the turbine hall" : "Pick up the blue pass in the drained channel";
+    }
     return this.alarm.left > 0 ? "Lose the guards first" : "Find out who is in the drill room";
   }
 
@@ -153,6 +172,11 @@ export class Sim {
     if (dist(player.pos, centre(this.level.data.brandt)) < 2 && this.alarm.left <= 0) {
       return { text: "Step up to the woman at the drill", run: () => this.finish("won") };
     }
+    const valve = this.level.findNear("v", player.pos, 1.4);
+    if (valve && !this.flowing()) {
+      if (!player.valve) return { text: "Try the valve", run: () => this.emit({ type: "locked", text: "This valve needs a key" }) };
+      return { text: this.filling ? "Drain the channel" : "Flood the channel", run: () => this.turnValve(valve) };
+    }
     const locker = this.level.findNear("o", player.pos, 1.3);
     if (locker && !this.watched()) return { text: "Hide in the locker", run: () => this.enterLocker(locker) };
     return null;
@@ -164,10 +188,18 @@ export class Sim {
     this.movePlayer(input, dt);
     if (input.act) this.prompt()?.run();
     if (!this.player.hidden) {
-      if (input.throw && this.throwWait <= 0) this.throwPebble();
-      if (input.shoot) this.shoot();
+      const dry = !this.swimming();
+      if (dry && input.throw && this.throwWait <= 0) this.throwPebble();
+      if (dry && input.shoot) this.shoot();
       this.collect();
     }
+    this.water = Math.max(0, Math.min(1, this.water + (this.filling ? dt : -dt) / T.flowTime));
+    const flooded = this.water > 0.5;
+    if (flooded !== this.level.flooded) {
+      this.level.flooded = flooded;
+      for (const guard of this.guards) guard.reroute(this);
+    }
+    this.player.wet = this.swimming() ? T.wetTime : Math.max(0, this.player.wet - dt);
     this.throwWait -= dt;
     this.player.shotAge += dt;
     for (const pebble of this.pebbles) {
@@ -223,8 +255,10 @@ export class Sim {
     const player = this.player;
     player.speed = 0;
     if (player.hidden) return;
+    const swimming = this.swimming();
+    if (swimming) player.wall = null;
     if (input.crouch) player.crouched = !player.crouched;
-    if (input.wall) {
+    if (input.wall && !swimming) {
       if (player.wall) player.wall = null;
       else this.pressAgainstWall();
     }
@@ -240,18 +274,18 @@ export class Sim {
       this.stepTimer = 0.15;
       return;
     }
-    const speed = player.crouched ? T.crouchSpeed : T.walkSpeed;
+    const speed = swimming ? T.wadeSpeed : player.crouched ? T.crouchSpeed : T.walkSpeed;
     const before = player.pos;
     player.pos = this.level.slide(before, dx * speed * dt, dz * speed * dt, T.radius);
     player.speed = dist(before, player.pos) / dt;
     player.facing = turnTowards(player.facing, Math.atan2(dx, -dz), 14 * dt);
     this.openDoorAhead();
-    if (player.crouched || player.speed < 2.5) return;
+    if (swimming || player.speed < 0.5 || (player.crouched && player.wet <= 0)) return;
     this.stepTimer -= dt;
     if (this.stepTimer <= 0) {
-      this.stepTimer = 0.42;
+      this.stepTimer = player.crouched ? 0.6 : 0.42;
       const metal = this.level.tile(player.pos.x, player.pos.z) === "_";
-      const reach = this.carry(player.pos, metal ? T.metalStepNoise : T.stepNoise);
+      const reach = this.carry(player.pos, player.crouched ? T.wetStepNoise : metal ? T.metalStepNoise : T.stepNoise);
       this.emit({ type: "step", at: { ...player.pos }, metal, reach });
       this.alert(player.pos, reach);
     }
@@ -314,11 +348,12 @@ export class Sim {
   private collect(): void {
     const player = this.player;
     this.items.forEach((item, index) => {
-      if (item.taken || dist(item.pos, player.pos) > 1.15) return;
+      if (item.taken || dist(item.pos, player.pos) > 1.15 || this.level.inWater(item.pos)) return;
       item.taken = true;
       if (item.kind === "ammo") player.ammo += item.rounds ?? 2;
       else player[item.kind] = true;
-      const text = item.kind === "ammo" ? `${item.rounds ?? 2} rounds` : `${item.kind === "blue" ? "Blue" : "Yellow"} pass`;
+      const text = { ammo: `${item.rounds ?? 2} rounds`, yellow: "Yellow pass", blue: "Blue pass", valve: "Valve key" }[item.kind];
+      if (item.lines) this.emit({ type: "talk", lines: item.lines });
       this.emit({ type: "pickup", index, text });
     });
   }
@@ -334,6 +369,17 @@ export class Sim {
     guard.stun();
     this.player.facing = heading(this.player.pos, guard.pos);
     this.emit({ type: "takedown", at: { ...guard.pos } });
+  }
+
+  flowing(): boolean {
+    return this.water !== (this.filling ? 1 : 0);
+  }
+
+  private turnValve(at: Vec): void {
+    this.filling = !this.filling;
+    this.player.facing = heading(this.player.pos, at);
+    this.emit({ type: "valve", at, filling: this.filling });
+    this.noise(at, T.valveNoise);
   }
 
   private readGauge(): void {
@@ -352,9 +398,9 @@ export class Sim {
   }
 
   private save(): Checkpoint {
-    const { pos, ammo, yellow, blue } = this.player;
+    const { pos, ammo, yellow, blue, valve } = this.player;
     return {
-      at: { ...pos }, ammo, yellow, blue, gaugeRead: this.gaugeRead, phonesUsed: [...this.phonesUsed],
+      at: { ...pos }, ammo, yellow, blue, valve, flooded: this.filling, gaugeRead: this.gaugeRead, phonesUsed: [...this.phonesUsed],
       itemsTaken: this.items.flatMap((item, i) => (item.taken ? [i] : [])),
     };
   }
@@ -401,11 +447,12 @@ export class Sim {
     player.shotAge = 0;
     player.wall = null;
     const target = this.aimTarget();
+    const gun = PLAYER_GUN + this.level.ground(player.pos.x, player.pos.z);
     const angle = target ? heading(player.pos, target.pos) : player.facing;
     player.facing = angle;
     const far = { x: player.pos.x + Math.sin(angle) * T.shotRange, z: player.pos.z - Math.cos(angle) * T.shotRange };
     const end = target ? target.pos : far;
-    const reach = target ? 1 : this.level.trace(player.pos, PLAYER_GUN, far, PLAYER_GUN);
+    const reach = target ? 1 : this.level.trace(player.pos, gun, far, gun);
     this.emit({
       type: "shot", byPlayer: true, from: { ...player.pos },
       to: { x: player.pos.x + (end.x - player.pos.x) * reach, z: player.pos.z + (end.z - player.pos.z) * reach },
@@ -425,8 +472,8 @@ export class Sim {
     ];
     for (const target of targets) {
       const angle = Math.abs(turnTowards(0, heading(pos, target.pos) - facing, Math.PI));
-      const height = target instanceof Guard ? 1.3 : CAMERA_EYE;
-      if (angle < bestAngle && dist(pos, target.pos) < T.shotRange && this.level.clear(pos, PLAYER_GUN, target.pos, height)) {
+      const height = target instanceof Guard ? 1.3 + this.level.ground(target.pos.x, target.pos.z) : CAMERA_EYE;
+      if (angle < bestAngle && dist(pos, target.pos) < T.shotRange && this.level.clear(pos, PLAYER_GUN + this.level.ground(pos.x, pos.z), target.pos, height)) {
         bestAngle = angle;
         best = target;
       }
@@ -446,7 +493,8 @@ export class Sim {
     const off = Math.abs(turnTowards(0, heading(camera.pos, player.pos) - camera.facing, Math.PI));
     camera.seesPlayer = !player.hidden && !this.concealed() && gap < T.cameraSight
       && off < (T.cameraHalfAngle * Math.PI) / 180
-      && this.level.clear(camera.pos, CAMERA_EYE, player.pos, player.crouched ? T.eyeCrouched : T.eyeStanding);
+      && this.level.clear(camera.pos, CAMERA_EYE, player.pos,
+        (player.crouched ? T.eyeCrouched : T.eyeStanding) + this.level.ground(player.pos.x, player.pos.z));
     camera.awareness = Math.max(0, camera.awareness + (camera.seesPlayer ? dt * 1.1 : -dt * 0.6));
     if (camera.awareness >= 1) {
       camera.awareness = 1;

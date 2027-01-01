@@ -57,7 +57,8 @@ export class Sound {
       if (stride >= 0.95) this.step(sim.level, guard.pos, ear, 0.5);
     }
     const indoors = sim.level.area(ear).indoors;
-    this.fade("rain_loop", (sim.heavyRain() ? 0.75 : 0.32) * (indoors ? 0.3 : 1));
+    // Water rushing through the channel sounds much like rain.
+    this.fade("rain_loop", sim.flowing() && indoors ? 0.6 : (sim.heavyRain() ? 0.75 : 0.32) * (indoors ? 0.3 : 1));
     this.fade("music_alarm", sim.alarm.left > 0 ? 0.5 : 0);
     this.fade("music_calm", sim.alarm.left > 0 ? 0 : 0.32);
   }
@@ -75,6 +76,7 @@ export class Sound {
       case "takedown": return this.play("takedown", event.at, ear, 0.8);
       case "curious": return this.play("guard_curious", event.at, ear, 0.7);
       case "alarm": return this.play("alert", ear, ear, 0.8);
+      case "valve": return this.play("door_locked", event.at, ear, 0.9);
       case "door": return this.play("door_open", ear, ear, 0.8);
       case "hide": return this.play("door_close", ear, ear, 0.5);
       case "pickup": return this.play("pickup", ear, ear, 0.7);
@@ -87,7 +89,7 @@ export class Sound {
 
   private step(level: Level, at: Vec, ear: Vec, volume: number): void {
     const tile = level.tile(at.x, at.z);
-    const ground = tile === "_" ? "metal" : tile === "," || tile === "-" ? "concrete" : "mud";
+    const ground = tile === "_" ? "metal" : tile === "," || tile === "w" || tile === "s" ? "concrete" : "mud";
     this.play(`step_${ground}_${1 + Math.floor(Math.random() * 4)}`, at, ear, volume);
   }
 

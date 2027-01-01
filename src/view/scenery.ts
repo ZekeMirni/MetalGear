@@ -7,7 +7,7 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import type { Scene } from "@babylonjs/core/scene";
-import { centre, SOLID_HEIGHT, type Level, type Vec } from "../sim/level";
+import { centre, CHANNEL_DEPTH, SOLID_HEIGHT, type Level, type Vec } from "../sim/level";
 import type { Assets } from "./assets";
 import { Materials } from "./materials";
 import { Faces, scatter, toWorld, type Place } from "./shapes";
@@ -23,6 +23,8 @@ export class Scenery {
   private readonly doors: { block: Block; leaf: Mesh; open: boolean }[] = [];
   private readonly rotors: Mesh[] = [];
   private readonly water: PBRMaterial;
+  private channelWater: Mesh | null = null;
+  private readonly wheels: Mesh[] = [];
   private seed = 5;
 
   constructor(private readonly scene: Scene, private readonly assets: Assets,
@@ -51,6 +53,15 @@ export class Scenery {
     }
   }
 
+  /** Shows the channel this full, from 0 to 1. The wheels turn while it changes. */
+  setWater(level: number, dt: number): void {
+    const surface = this.channelWater!;
+    const height = -CHANNEL_DEPTH + 0.02 + level * (CHANNEL_DEPTH - 0.22);
+    if (Math.abs(surface.position.y - height) > 0.0001) for (const wheel of this.wheels) wheel.rotation.y += dt * 3;
+    surface.position.y = height;
+    surface.setEnabled(level > 0);
+  }
+
   update(time: number, dt: number): void {
     for (const { leaf, open } of this.doors) {
       if (open) leaf.rotation.y += (-1.8 - leaf.rotation.y) * (1 - Math.exp(-5 * dt));
@@ -75,13 +86,13 @@ export class Scenery {
     }
   }
 
-  /** Groups touching tiles of one kind into rectangles. */
+  /** Groups touching tiles of these kinds into rectangles. */
   private blocks(kind: string): Block[] {
     const used = new Set<string>();
     const found: Block[] = [];
     this.each(kind, (x, z) => {
       if (used.has(`${x},${z}`)) return;
-      const free = (i: number, j: number): boolean => this.level.tile(i, j) === kind && !used.has(`${i},${j}`);
+      const free = (i: number, j: number): boolean => kind.includes(this.level.tile(i, j)) && !used.has(`${i},${j}`);
       let width = 1;
       while (free(x + width, z)) width++;
       let depth = 1;
@@ -103,7 +114,14 @@ export class Scenery {
     const metal = this.materials.surface("metal_floor");
     const concrete = this.materials.surface("concrete_floor");
     add("mud", [{ x: -20, z: dam, width: width + 40, depth: 110 - dam }], 0, this.materials.surface("mud"));
-    add("hall floor", [{ x: 0, z: 0, width, depth: dam }], 0, metal);
+    const channel = this.blocks("sw")[0];
+    const east = channel.x + channel.width;
+    const south = channel.z + channel.depth;
+    add("hall floor", [
+      { x: 0, z: 0, width, depth: channel.z }, { x: 0, z: channel.z, width: channel.x, depth: channel.depth },
+      { x: east, z: channel.z, width: width - east, depth: channel.depth }, { x: 0, z: south, width, depth: dam - south },
+    ], 0, metal);
+    this.channel(channel);
     add("water", [{ x: -20, z: 110, width: width + 40, depth: 25 }, ...this.blocks("~").filter((block) => block.z < 111)], 0.04, this.water);
     // Paving, and whatever stands on it.
     add("paving", [{ x: 6, z: 33, width: 30, depth: 24 }, { x: 33, z: 49, width: 8, depth: 8 }], 0.02, concrete);
@@ -113,6 +131,42 @@ export class Scenery {
       const depth = { 77: 7, 64: 8 }[block.z];
       return depth ? [{ ...block, depth }] : [];
     }), 0.03, boards);
+  }
+
+  /** The drain channel: a sunken floor with steps at both ends, railings along it and water that comes and goes. */
+  private channel({ x, z, width, depth }: Block): void {
+    const concrete = this.materials.surface("concrete", "#b4b6a8");
+    const south = z + depth;
+    const faces = new Faces();
+    faces.top(x, z, width, depth, -CHANNEL_DEPTH);
+    faces.side(x + width, z, x, z, -CHANNEL_DEPTH, 0);
+    faces.side(x, south, x + width, south, -CHANNEL_DEPTH, 0);
+    faces.side(x, z, x, south, -CHANNEL_DEPTH, 0);
+    faces.side(x + width, south, x + width, z, -CHANNEL_DEPTH, 0);
+    const pit = faces.build("channel", this.scene, concrete);
+    pit.receiveShadows = true;
+    const steps: Place[] = [];
+    const count = 5;
+    for (let i = 0; i < count; i++) {
+      const high = (CHANNEL_DEPTH * (count - i - 0.5)) / count;
+      const along = (i + 0.5) / count;
+      for (const at of [z + along, south - along]) steps.push({ x: x + width / 2, z: at, y: high / 2 - CHANNEL_DEPTH, tall: high });
+    }
+    const step = MeshBuilder.CreateBox("step", { width, height: 1, depth: 1 / count }, this.scene);
+    step.material = this.materials.surface("concrete");
+    this.place(step, steps);
+
+    const rails: Place[] = [];
+    for (let at = z + 1; at + 2 <= south - 1; at += 2) {
+      if (this.level.solid(x - 1, at) || this.level.solid(x - 1, at + 1)) continue;
+      for (const side of [x - 0.06, x + width + 0.06]) rails.push({ x: side, z: at + 1, turn: Math.PI / 2 });
+    }
+    this.repeat("railing", rails);
+
+    const surface = new Faces();
+    surface.top(x, z, width, depth, 0);
+    this.channelWater = surface.build("channel water", this.scene, this.materials.water(0.78));
+    this.channelWater.receiveShadows = true;
   }
 
   private walls(): void {
@@ -172,6 +226,23 @@ export class Scenery {
       const { fixed, moving } = this.assets.parts("turbine", ["rotor"]);
       for (const mesh of [...fixed, ...moving]) this.stand(mesh, at);
       this.rotors.push(...moving);
+    }
+    for (const valve of this.blocks("v")) {
+      const at = this.middle(valve);
+      const post = MeshBuilder.CreateCylinder("valve post", { diameterTop: 0.2, diameterBottom: 0.34, height: 0.95 }, this.scene);
+      post.position = toWorld(at.x, at.z, 0.475);
+      post.material = materials.plain("#46564c", 0.5, 0.6);
+      const wheel = MeshBuilder.CreateTorus("valve wheel", { diameter: 0.62, thickness: 0.07, tessellation: 24 }, this.scene);
+      wheel.position = toWorld(at.x, at.z, 1);
+      wheel.material = materials.plain("#b4472e", 0.5, 0.3);
+      for (const turn of [0, Math.PI / 2]) {
+        const spoke = MeshBuilder.CreateBox("valve spoke", { width: 0.6, height: 0.05, depth: 0.06 }, this.scene);
+        spoke.parent = wheel;
+        spoke.rotation.y = turn;
+        spoke.material = wheel.material;
+      }
+      this.casters.push(post);
+      this.wheels.push(wheel);
     }
     for (const [kind, color] of [["Y", "#ffbe1a"], ["B", "#3b93ff"]]) {
       for (const block of this.blocks(kind)) this.door(block, color);

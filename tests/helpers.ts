@@ -35,11 +35,11 @@ export function walk(sim: Sim, ...tiles: number[][]): void {
   }
 }
 
-function steer(sim: Sim, goal: Vec): void {
+function steer(sim: Sim, goal: Vec, step = (input: Input): void => sim.step(input, DT)): void {
   const gap = dist(sim.player.pos, goal);
   const speed = sim.player.crouched ? T.crouchSpeed : T.walkSpeed;
   const push = gap < 0.001 ? 0 : Math.min(1, gap / (speed * DT)) / gap;
-  sim.step({ x: (goal.x - sim.player.pos.x) * push, z: (goal.z - sim.player.pos.z) * push }, DT);
+  step({ x: (goal.x - sim.player.pos.x) * push, z: (goal.z - sim.player.pos.z) * push });
 }
 
 interface Watcher { pos: Vec; facing: number; range: number; half: number; eye: number; fern: number }
@@ -50,21 +50,49 @@ interface Watcher { pos: Vec; facing: number; range: number; half: number; eye: 
  */
 export class Ghost {
   private static readonly TICK = 30;
-  private readonly future: Watcher[][] = [];
+  private readonly future: { watchers: Watcher[]; flooded: boolean }[] = [];
+  private readonly past: Input[] = [];
 
-  constructor(private readonly sim: Sim, seconds: number) {
+  constructor(private readonly sim: Sim, private readonly seconds: number) {}
+
+  /** Does one step and remembers it, so that it can be played again. */
+  step(input: Input): void {
+    this.past.push(input);
+    this.sim.step(input, DT);
+    this.sim.takeEvents();
+  }
+
+  /** Waits for a moment when the action, which makes a noise, still leaves an unseen way to the next tile. */
+  actInTime(goal: number[], reach: number): boolean {
+    for (let wait = 0; wait <= 40; wait += 1) {
+      const trial = new Ghost(new Sim(orrin), this.seconds);
+      for (const input of this.past) trial.step(input);
+      const extra: Input[] = [...Array.from({ length: wait * 60 }, () => ({ x: 0, z: 0 })), { x: 0, z: 0, act: true }];
+      for (const input of extra) trial.step(input);
+      trial.foresee();
+      if (trial.sim.alarm.count > 0 || !trial.plan(centre(goal), reach)) continue;
+      for (const input of extra) this.step(input);
+      return true;
+    }
+    return false;
+  }
+
+  /** Works out where everyone will be from now on. */
+  foresee(): void {
     const copy = new Sim(orrin);
+    for (const input of this.past) copy.step(input, DT);
     copy.player.hidden = true;
-    for (let i = 0; i < seconds * 60; i++) {
-      if (i % 6 === 0) {
-        this.future.push([
+    this.future.length = Math.floor(this.past.length / 6);
+    for (let i = this.past.length; i < this.seconds * 60; i++) {
+      if (i % 6 === 0 || i === this.past.length) {
+        this.future.push({ flooded: copy.level.flooded, watchers: [
           ...copy.guards.map((guard) => ({
             pos: { ...guard.pos }, facing: guard.facing, range: T.guardSight, half: T.guardHalfAngle, eye: 1.65, fern: T.fernSight,
           })),
           ...copy.cameras.map((camera) => ({
             pos: camera.pos, facing: camera.facing, range: T.cameraSight, half: T.cameraHalfAngle, eye: 2.4, fern: 0,
           })),
-        ]);
+        ] });
       }
       copy.step({ x: 0, z: 0 }, DT);
       copy.takeEvents();
@@ -74,10 +102,11 @@ export class Ghost {
   /** Crouch-walks to within reach of a tile. Returns false if there is no unseen way. */
   sneak(goal: number[], reach: number): boolean {
     const { sim } = this;
-    if (!sim.player.crouched) sim.step({ x: 0, z: 0, crouch: true }, DT);
+    if (!sim.player.crouched) this.step({ x: 0, z: 0, crouch: true });
+    this.foresee();
     const plan = this.plan(centre(goal), reach);
     if (!plan) return false;
-    for (const tile of plan) for (let i = 0; i < Ghost.TICK; i++) steer(sim, tile);
+    for (const tile of plan) for (let i = 0; i < Ghost.TICK; i++) steer(sim, tile, (input) => this.step(input));
     return sim.state === "playing";
   }
 
@@ -103,7 +132,7 @@ export class Ghost {
       for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const x = here.x + dx;
         const z = here.z + dz;
-        if (level.solid(x, z)) continue;
+        if (!level.passable(here.x, here.z, x, z, true)) continue;
         const next = (tick + 1) * layer + Math.floor(z) * width + Math.floor(x);
         if (from.has(next)) continue;
         const start = first + tick * Ghost.TICK;
@@ -117,21 +146,25 @@ export class Ghost {
 
   private safe(a: Vec, b: Vec, step: number): boolean {
     for (let i = 0; i <= Ghost.TICK; i += 6) {
-      const watchers = this.future[Math.round((step + i) / 6)];
-      if (!watchers) return false;
+      const moment = this.future[Math.round((step + i) / 6)];
+      if (!moment) return false;
       const t = Math.min(1, i / 28);
       const pos = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
-      if (watchers.some((watcher) => this.sees(watcher, pos))) return false;
+      if (moment.watchers.some((watcher) => this.sees(watcher, pos, moment.flooded))) return false;
     }
     return true;
   }
 
-  private sees(watcher: Watcher, pos: Vec): boolean {
+  private sees(watcher: Watcher, pos: Vec, flooded: boolean): boolean {
     const gap = dist(watcher.pos, pos);
-    const reach = this.sim.level.tile(pos.x, pos.z) === "f" ? watcher.fern : watcher.range;
+    const { level } = this.sim;
+    // Wet boots would be heard, so this player waits until the channel is dry.
+    const tile = level.tile(pos.x, pos.z);
+    if (tile === "w" && flooded) return true;
+    const reach = tile === "f" ? watcher.fern : watcher.range;
     if (gap > reach + 0.4) return false;
     if (gap < 1.2 && watcher.fern > 0) return true;
     const off = Math.abs(turnTowards(0, heading(watcher.pos, pos) - watcher.facing, Math.PI));
-    return off < ((watcher.half + 6) * Math.PI) / 180 && this.sim.level.clear(watcher.pos, watcher.eye, pos, T.eyeCrouched);
+    return off < ((watcher.half + 6) * Math.PI) / 180 && level.clear(watcher.pos, watcher.eye + level.ground(watcher.pos.x, watcher.pos.z), pos, T.eyeCrouched + level.ground(pos.x, pos.z));
   }
 }

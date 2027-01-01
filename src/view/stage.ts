@@ -51,6 +51,7 @@ export class Stage {
   private readonly cameras: { head: Mesh; light: Mesh; fan: SightFan }[];
   private readonly items: TransformNode[];
   private hurt = 9;
+  private footing = 0;
   private readonly materials: Materials;
   private rain = 0.4;
 
@@ -184,6 +185,7 @@ export class Stage {
     this.sky.intensity += ((indoors ? 1 : 1.5) - this.sky.intensity) * (dt ? inside : 1);
     this.moon.intensity += ((indoors ? 0.7 : 2.4) - this.moon.intensity) * (dt ? inside : 1);
     this.scenery.update(sim.time, dt);
+    this.scenery.setWater(sim.water, dt);
     this.updatePlayer(dt);
     this.updateGuards();
     this.updateCameras();
@@ -214,13 +216,21 @@ export class Stage {
     const { player, state } = this.sim;
     const root = this.tamsin.root;
     root.setEnabled(!player.hidden);
-    root.position = toWorld(player.pos.x, player.pos.z);
+    const ground = this.sim.level.ground(player.pos.x, player.pos.z);
+    // Ease over the edge of a step. A new run starts in place.
+    const drop = ground - this.footing;
+    this.footing = Math.abs(drop) > 1.3 || !dt ? ground : this.footing + drop * (1 - Math.exp(-14 * dt));
+    root.position = toWorld(player.pos.x, player.pos.z, this.footing);
     root.rotation.y = player.facing;
     this.hurt += dt;
     let clip: Clip = "idle";
     let pace = 1;
     if (state === "lost") clip = "down";
-    else if (player.shotAge < 0.4) clip = "shoot";
+    else if (this.sim.swimming()) {
+      // Wading up to the chest.
+      clip = player.speed > 0.1 ? "walk" : "idle";
+      pace = 0.45;
+    } else if (player.shotAge < 0.4) clip = "shoot";
     else if (player.crouched) {
       clip = player.speed > 0.1 ? "crouch_walk" : "crouch_idle";
       if (player.speed > 0.1) pace = player.speed / 2.1;
@@ -232,7 +242,7 @@ export class Stage {
     else if (player.shotAge < 1.2) clip = "aim";
     this.tamsin.play(clip, pace);
     const eye = { x: this.camera.position.x, z: -this.camera.position.z };
-    this.tamsin.showGhost(this.sim.concealed() || !this.sim.level.clear(player.pos, 0.9, eye, this.camera.position.y));
+    this.tamsin.showGhost((this.sim.concealed() && !this.sim.swimming()) || !this.sim.level.clear(player.pos, 0.9, eye, this.camera.position.y));
   }
 
   private updateGuards(): void {
@@ -247,7 +257,7 @@ export class Stage {
       figure.setNear(close);
       if (!close || guard.out) fan.hide();
       if (!close) return;
-      figure.root.position = toWorld(guard.pos.x, guard.pos.z);
+      figure.root.position = toWorld(guard.pos.x, guard.pos.z, sim.level.ground(guard.pos.x, guard.pos.z));
       figure.root.rotation.y = guard.facing;
       const fired = guard.aim > entry.lastAim + 0.5 && guard.state === "alarm";
       entry.lastAim = guard.aim;
@@ -333,10 +343,17 @@ export class Stage {
     const { level } = this.sim;
     const holder = new TransformNode(item.kind, this.scene);
     const onTable = level.tile(item.pos.x, item.pos.z) === "t";
-    const height = onTable ? 0.94 : 0.02;
+    const height = onTable ? 0.94 : level.ground(item.pos.x, item.pos.z) + 0.02;
     holder.position = toWorld(item.pos.x, item.pos.z, height);
-    const color = { yellow: "#ffbe1a", blue: "#3b93ff", ammo: "#d98a45" }[item.kind];
-    for (const mesh of assets.parts(item.kind === "ammo" ? "ammo" : "keycard").fixed) {
+    const color = { yellow: "#ffbe1a", blue: "#3b93ff", ammo: "#d98a45", valve: "#cfe3d2" }[item.kind];
+    if (item.kind === "valve") {
+      for (const [width, height, y] of [[0.07, 0.5, 0.35], [0.36, 0.07, 0.6]]) {
+        const bar = MeshBuilder.CreateBox("valve key", { width, height, depth: 0.07 }, this.scene);
+        bar.parent = holder;
+        bar.position.y = y;
+        bar.material = this.materials.plain("#b9c4b4", 0.35, 0.7);
+      }
+    } else for (const mesh of assets.parts(item.kind === "ammo" ? "ammo" : "keycard").fixed) {
       mesh.parent = holder;
       mesh.scaling.setAll(item.kind === "ammo" ? 2 : 3);
       mesh.position.y = 0.12;
