@@ -1,46 +1,50 @@
 # Monsoon Ops
 
-A first playable prototype of an original stealth game: slip into a small jungle outpost, take a survey map and leave by canoe. It has its own setting, characters and level. Everything you see is a placeholder built from simple shapes.
+A 3D stealth game for the browser, built with Babylon.js and TypeScript. River surveyor Tamsin Roe slips past a hired garrison to find out who is inside the Orrin Dam. The story, people, places and level are original.
 
-![Crouching in the ferns while the guard's lamp sweeps past](docs/hidden.png)
+This first version has four connected areas: the riverbank, the workers' camp, the intake yard and the turbine hall. Models and surfaces are placeholders, and there is no sound yet.
 
-## Run it on Windows
+![Hiding in ferns in the workers' camp](docs/camp.png)
 
-1. Download [Godot 4.8 for Windows](https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip) and unzip it. There is nothing to install.
-2. Get this project: on GitHub choose **Code > Download ZIP** and unzip it, or clone it.
-3. Start `Godot_v4.8-stable_win64.exe`, choose **Import**, and pick the `project.godot` file in the project folder.
-4. When the editor opens, press **F5** to play.
+## Run it on your computer
 
-If the game runs slowly or the picture is broken, choose **Compatibility** in the renderer menu at the top right of the editor. It looks plainer, with no mist.
+You need [Node.js](https://nodejs.org) 22 or newer.
+
+```
+npm install
+npm run dev
+```
+
+Open the address that it prints. `npm run build` makes a `dist` folder that you can put on any web host.
 
 ## Controls
 
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
-| Move | WASD or arrow keys | Left stick |
-| Crouch or stand | C or Ctrl | B |
-| Press against a wall, or let go | Space | A |
+| Move | WASD or arrows | Left stick |
+| Crouch or stand | C or left Ctrl | B |
+| Press against a wall | Space | A |
+| Use, hide, knock out from behind | E | Y |
 | Throw a pebble | Q | X |
-| Shoot | F | Right shoulder |
-| Restart | R | Back |
-| Menu and quit | Esc | Start |
+| Shoot | F | Right trigger |
+| Menu | Esc or P | Menu |
 
 ## How it works
 
-- **The guard's lamp is the guard's sight.** Walls and crates block it. White means calm, amber means suspicious and red means alarm.
-- **Crouching** hides you behind crates and in tall ferns, and makes no noise. Ferns don't help if the guard is right next to you.
-- **Noise** shows as a ring on the ground. Walking is heard nearby. A pebble lures the guard to where it lands.
-- **The pistol** has six rounds and is heard across most of the outpost. An unsuspecting guard goes down in one hit, an alert one in two.
-- **The alarm** ends after 12 seconds out of sight. You can't leave while it is on, and you lose if the guard reaches you.
+- **Light on the ground is what a guard or camera can see.** Walls block it. Crates hide you while you crouch, and so do tall ferns, unless the guard is almost on top of you.
+- **Noise** shows as a ring. Walking is heard nearby, and further on metal floors. Crouching is silent. Heavy rain muffles everything outdoors.
+- **Guards** investigate what they hear, then go back to work. If they are sure, they raise the alarm, chase and shoot.
+- **The alarm** ends after 14 seconds out of sight.
+- **The pistol** starts with six rounds and is very loud. It stops an unaware guard in one hit, an alert one in two, and it breaks cameras.
+- **Yellow and blue passes** open doors of the same colour. **Telephones** save your progress.
 
-## Change the level
+## Change things
 
-Open `scenes/level.tscn`. Walls, crates and huts are blocks that you can drag around, with their size in the Inspector. The guard walks between the markers under `PatrolRoute`. Speeds, sight and ammo are settings on the guard and player scenes.
+- `src/level/orrin.txt` is the map, one character per square metre. `src/sim/level.ts` lists the solid characters. `f` is ferns, `,` and `_` are concrete and metal floor.
+- `src/level/orrin.ts` holds guard routes, cameras, items and telephone lines.
+- `src/sim/tuning.ts` holds speeds, sight, noise, damage and alarm time.
+- `src/sim` is the game itself and knows nothing about graphics. `src/view` draws it.
 
 ## Tests
 
-The tests play the real game with simulated key presses:
-
-```
-godot --headless --path . --fixed-fps 60 --script res://tests/run_tests.gd
-```
+`npm test` runs the rules without a browser. One test finds a route through the whole level that no guard or camera can see, and wins without a shot or a knockout. If a level change makes that impossible, the test fails.
