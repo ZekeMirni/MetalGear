@@ -4,11 +4,13 @@ import type { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import type { Scene } from "@babylonjs/core/scene";
 import { centre, SOLID_HEIGHT, type Level, type Vec } from "../sim/level";
-import type { Materials } from "./materials";
-import { Faces, rosette, scatter, toWorld, type Place } from "./shapes";
+import type { Assets } from "./assets";
+import { Materials } from "./materials";
+import { Faces, scatter, toWorld, type Place } from "./shapes";
 
 interface Block { x: number; z: number; width: number; depth: number }
 
@@ -18,12 +20,14 @@ export interface Lamp { at: Vec; height: number; color: Color3; strength: number
 export class Scenery {
   readonly casters: AbstractMesh[] = [];
   readonly lamps: Lamp[] = [];
-  private readonly doors: { x: number; z: number; mesh: Mesh; open: boolean }[] = [];
+  private readonly doors: { block: Block; leaf: Mesh; open: boolean }[] = [];
+  private readonly rotors: Mesh[] = [];
   private readonly water: PBRMaterial;
   private seed = 5;
 
-  constructor(private readonly scene: Scene, private readonly materials: Materials, private readonly level: Level) {
-    this.water = materials.surface("water", "#16302e", 0.16, 0.1);
+  constructor(private readonly scene: Scene, private readonly assets: Assets,
+    private readonly materials: Materials, private readonly level: Level) {
+    this.water = materials.water();
     this.ground();
     this.walls();
     this.furniture();
@@ -34,14 +38,24 @@ export class Scenery {
 
   openDoor(tiles: Vec[]): void {
     for (const door of this.doors) {
-      if (tiles.some((tile) => tile.x === door.x && tile.z === door.z)) door.open = true;
+      const { x, z, width, depth } = door.block;
+      if (tiles.some((tile) => tile.x >= x && tile.x < x + width && tile.z >= z && tile.z < z + depth)) door.open = true;
+    }
+  }
+
+  /** Shuts the doors for a new run. */
+  reset(): void {
+    for (const door of this.doors) {
+      door.open = false;
+      door.leaf.rotation.y = 0;
     }
   }
 
   update(time: number, dt: number): void {
-    for (const door of this.doors) {
-      if (door.open && door.mesh.position.y > -2.6) door.mesh.position.y -= 3 * dt;
+    for (const { leaf, open } of this.doors) {
+      if (open) leaf.rotation.y += (-1.8 - leaf.rotation.y) * (1 - Math.exp(-5 * dt));
     }
+    for (const rotor of this.rotors) rotor.rotation.y += dt * 2.4;
     const ripples = this.water.bumpTexture as Texture;
     ripples.uOffset = time * 0.02;
     ripples.vOffset = Math.sin(time * 0.3) * 0.03;
@@ -86,26 +100,25 @@ export class Scenery {
       faces.build(name, this.scene, material).receiveShadows = true;
     };
     const dam = this.level.data.areas.find((area) => !area.indoors && area.name === "Intake yard")!.fromRow;
-    const metal = this.materials.surface("metal_floor", "#5d6b62", 0.42, 0.5);
-    const concrete = this.materials.surface("concrete", "#6c7067", 0.55);
-    add("mud", [{ x: -20, z: dam, width: width + 40, depth: 110 - dam }], 0, this.materials.surface("mud", "#6b5d40", 0.55));
+    const metal = this.materials.surface("metal_floor");
+    const concrete = this.materials.surface("concrete_floor");
+    add("mud", [{ x: -20, z: dam, width: width + 40, depth: 110 - dam }], 0, this.materials.surface("mud"));
     add("hall floor", [{ x: 0, z: 0, width, depth: dam }], 0, metal);
     add("water", [{ x: -20, z: 110, width: width + 40, depth: 25 }, ...this.blocks("~").filter((block) => block.z < 111)], 0.04, this.water);
     // Paving, and whatever stands on it.
     add("paving", [{ x: 6, z: 33, width: 30, depth: 24 }, { x: 33, z: 49, width: 8, depth: 8 }], 0.02, concrete);
-    add("drill room floor", [{ x: 28, z: 4, width: 12, depth: 8 }], 0.02, concrete);
-    const boards = this.materials.surface("timber", "#7b5f3f", 0.7);
+    add("drill room floor", [{ x: 28, z: 4, width: 12, depth: 8 }], 0.02, this.materials.surface("concrete", "#a9a396"));
+    const boards = this.materials.surface("timber");
     add("huts", this.blocks("H").filter((block) => block.width > 6).flatMap((block) => {
       const depth = { 77: 7, 64: 8 }[block.z];
       return depth ? [{ ...block, depth }] : [];
     }), 0.03, boards);
-
   }
 
   private walls(): void {
     const kinds: [string, Material][] = [
-      ["#", this.materials.surface("concrete", "#7f867c", 0.7)],
-      ["H", this.materials.surface("timber", "#6f5a40", 0.8)],
+      ["#", this.materials.surface("concrete")],
+      ["H", this.materials.surface("timber", "#c9bba6")],
     ];
     for (const [kind, material] of kinds) {
       const faces = new Faces();
@@ -127,162 +140,136 @@ export class Scenery {
       }
     });
     const log = MeshBuilder.CreateCylinder("log", { diameterTop: 0.3, diameterBottom: 0.36, height: 2.4, tessellation: 9 }, this.scene);
-    log.material = this.materials.surface("timber", "#5d4a33", 0.85);
+    log.material = this.materials.surface("timber", "#a8937a");
     this.place(log, logs);
   }
 
   private furniture(): void {
-    const { scene, materials } = this;
-    const colors = ["#7a4a2c", "#55705f", "#6b6f58", "#4c5d68"];
-    this.blocks("C").forEach((block, i) => {
-      this.box(block, 2.6, materials.surface("corrugated", colors[i % colors.length], 0.6, 0.3), 0.06);
-    });
-    const crates: Place[] = [];
-    this.each("c", (x, z) => crates.push({ x: x + 0.5, z: z + 0.5, y: 0.55, turn: (this.random() - 0.5) * 0.12 }));
-    const crate = MeshBuilder.CreateBox("crate", { width: 0.94, depth: 0.94, height: 1.1 }, scene);
-    crate.material = materials.surface("timber", "#94754a", 0.8);
-    this.place(crate, crates);
-    const band = MeshBuilder.CreateBox("crate band", { width: 0.98, depth: 0.98, height: 0.1 }, scene);
-    band.material = materials.plain("#3f3a30", 0.6, 0.4);
-    this.place(band, crates.flatMap((at) => [{ ...at, y: 0.14 }, { ...at, y: 0.96 }]));
-
-    for (const block of this.blocks("t")) {
-      this.box(block, 0.9, materials.surface("timber", "#5f5140", 0.6), 0.08);
-    }
-    const lockers: Place[] = [];
-    this.each("o", (x, z) => lockers.push({ x: x + 0.5, z: z + 0.5, y: 1 }));
-    const locker = MeshBuilder.CreateBox("locker", { width: 0.86, depth: 0.86, height: 2 }, scene);
-    locker.material = materials.plain("#4f7a6a", 0.45, 0.4);
-    this.place(locker, lockers);
-    const slats = MeshBuilder.CreateBox("locker slats", { width: 0.5, depth: 0.9, height: 0.05 }, scene);
-    slats.material = materials.plain("#1c2a25", 0.6);
-    this.place(slats, lockers.flatMap((at) => [1.5, 1.62, 1.74].map((y) => ({ ...at, y }))));
-
-    const rocks: Place[] = this.blocks("R").map((block) => ({
-      x: block.x + block.width / 2, z: block.z + block.depth / 2, y: 0.6, turn: this.random() * 6,
-      size: Math.max(block.width, block.depth) * 0.72, tall: 2.1 / Math.max(block.width, block.depth),
+    const { materials } = this;
+    const spots = (kind: string, turn: (x: number, z: number) => number): Place[] => {
+      const places: Place[] = [];
+      this.each(kind, (x, z) => places.push({ x: x + 0.5, z: z + 0.5, turn: turn(x, z) }));
+      return places;
+    };
+    this.repeat("crate", spots("c", () => (Math.floor(this.random() * 4) * Math.PI) / 2 + (this.random() - 0.5) * 0.1));
+    this.repeat("locker", spots("o", (x, z) => this.towardsRoom(x, z)));
+    this.repeat("container", this.blocks("C").map((block) => {
+      const across = block.width > block.depth;
+      const [short, long] = across ? [block.depth, block.width] : [block.width, block.depth];
+      return { ...this.middle(block), turn: across ? Math.PI / 2 : 0, wide: (short - 0.1) / 2.4, tall: 2.6 / 2.4, long: (long - 0.1) / 4.8 };
     }));
-    const rock = MeshBuilder.CreateIcoSphere("rock", { radius: 1, subdivisions: 2, flat: true }, scene);
-    rock.material = materials.plain("#5a5f57", 0.7);
-    this.place(rock, rocks);
+    this.repeat("rock", this.blocks("R").map((block) => ({
+      ...this.middle(block), turn: Math.floor(this.random() * 2) * Math.PI, wide: (block.width + 0.5) / 1.5, tall: 2.2, long: (block.depth + 0.4) / 1.3,
+    })));
+    for (const block of this.blocks("t")) this.box(block, 0.9, materials.surface("timber", "#9a8468"), 0.08);
 
-    for (const block of this.blocks("M")) this.machine(block);
-    for (const [kind, color] of [["Y", "#d9a514"], ["B", "#2f78c4"]]) {
-      this.each(kind, (x, z) => {
-        const tall = this.level.tile(x, z + 1) === "#" || this.level.tile(x, z - 1) === "#";
-        const mesh = MeshBuilder.CreateBox("door", { width: tall ? 0.3 : 1, depth: tall ? 1 : 0.3, height: 2.5 }, scene);
-        mesh.position = toWorld(x + 0.5, z + 0.5, 1.25);
-        mesh.material = materials.surface("corrugated", "#6d736c", 0.45, 0.5);
-        const stripe = MeshBuilder.CreateBox("stripe", { width: tall ? 0.34 : 1.01, depth: tall ? 1.01 : 0.34, height: 0.22 }, scene);
-        stripe.parent = mesh;
-        stripe.position.y = 0.35;
-        stripe.material = materials.glow(color, 0.9);
-        mesh.receiveShadows = true;
-        this.casters.push(mesh);
-        this.doors.push({ x, z, mesh, open: false });
-      });
+    for (const block of this.blocks("M")) {
+      if (block.width !== 5) {
+        this.box(block, 2.6, materials.surface("corrugated", "#9fb8a8"), 0.1);
+        continue;
+      }
+      const at = this.middle(block);
+      const { fixed, moving } = this.assets.parts("turbine", ["rotor"]);
+      for (const mesh of [...fixed, ...moving]) this.stand(mesh, at);
+      this.rotors.push(...moving);
+    }
+    for (const [kind, color] of [["Y", "#ffbe1a"], ["B", "#3b93ff"]]) {
+      for (const block of this.blocks(kind)) this.door(block, color);
     }
 
-    const canoe = MeshBuilder.CreateCapsule("canoe", { radius: 0.5, height: 4.4, tessellation: 14 }, scene);
-    canoe.scaling.z = 0.6;
-    canoe.rotation.set(Math.PI / 2, 1.25, 0);
-    canoe.position = toWorld(6, 111.6, 0.05);
-    canoe.material = materials.surface("timber", "#7d4526", 0.5);
-    this.casters.push(canoe);
-
-    const gauge = centre(this.level.data.gauge);
-    const post = MeshBuilder.CreateBox("gauge", { width: 0.3, depth: 0.3, height: 1.5 }, scene);
-    post.position = toWorld(gauge.x, gauge.z, 0.75);
-    post.material = materials.plain("#c9ccc2", 0.5);
-    const dial = MeshBuilder.CreateBox("dial", { width: 0.42, depth: 0.34, height: 0.34 }, scene);
-    dial.position = toWorld(gauge.x, gauge.z, 1.5);
-    dial.material = materials.glow("#e2572b", 1.1);
+    const single = (name: string, at: Vec, turn = 0): void => {
+      const { fixed, moving } = this.assets.parts(name);
+      for (const mesh of [...fixed, ...moving]) this.stand(mesh, at, turn);
+    };
+    single("canoe", { x: 6.2, z: 111.4 }, 1.25);
+    single("gauge", centre(this.level.data.gauge), Math.PI);
     for (const phone of this.level.data.phones) {
       const at = centre(phone.at);
-      const box = MeshBuilder.CreateBox("telephone", { width: 0.34, depth: 0.24, height: 1.3 }, scene);
-      box.position = toWorld(at.x, at.z, 0.65);
-      box.material = materials.plain("#6b7f39", 0.5);
-      const light = MeshBuilder.CreateSphere("telephone light", { diameter: 0.16, segments: 8 }, scene);
-      light.position = toWorld(at.x, at.z, 1.4);
+      single("phone", at, Math.PI);
+      const light = MeshBuilder.CreateSphere("telephone light", { diameter: 0.14, segments: 8 }, this.scene);
+      light.position = toWorld(at.x, at.z, 1.75);
       light.material = materials.glow("#9be36a", 2);
-      this.casters.push(box);
     }
-    this.casters.push(post);
   }
 
-  /** Turbines are the 5 by 5 blocks. Anything else is a tank. */
-  private machine(block: Block): void {
-    const { scene, materials } = this;
-    const green = materials.surface("metal_floor", "#6f8f7c", 0.45, 0.4);
-    if (block.width !== 5 || block.depth !== 5) {
-      this.box(block, 2.6, green, 0.1);
-      return;
-    }
-    const at = { x: block.x + 2.5, z: block.z + 2.5 };
-    this.box(block, 0.7, materials.surface("concrete", "#5f665e", 0.7), 0.02);
-    const parts: [number, number, number, Material][] = [
-      [4.5, 1.5, 1.3, green], [3.3, 0.4, 2.2, materials.plain("#a5502c", 0.5, 0.3)], [1.2, 0.6, 2.6, materials.plain("#8c9488", 0.35, 0.7)],
-    ];
-    for (const [diameter, height, y, material] of parts) {
-      const mesh = MeshBuilder.CreateCylinder("turbine", { diameter, height, tessellation: 28 }, scene);
-      mesh.position = toWorld(at.x, at.z, y);
-      mesh.material = material;
+  /** A door fills its gap in the wall and swings open on one side. A lit bar over it shows which pass it takes. */
+  private door(block: Block, color: string): void {
+    const across = block.width >= block.depth && this.level.solid(block.x - 1, block.z);
+    const gap = across ? block.width : block.depth;
+    const at = this.middle(block);
+    const { fixed, moving } = this.assets.parts("door", ["leaf"]);
+    const holder = new TransformNode("door", this.scene);
+    holder.position = toWorld(at.x, at.z);
+    holder.rotation.y = across ? Math.PI : Math.PI / 2;
+    holder.scaling.x = gap / 1.5;
+    for (const mesh of [...fixed, ...moving]) {
+      Materials.prepare(mesh.material);
+      mesh.parent = holder;
       this.casters.push(mesh);
     }
-    const ring = MeshBuilder.CreateTorus("turbine ring", { diameter: 4.5, thickness: 0.16, tessellation: 32 }, scene);
-    ring.position = toWorld(at.x, at.z, 2.05);
-    ring.material = materials.plain("#39463f", 0.4, 0.6);
-    this.casters.push(ring);
+    this.doors.push({ block, leaf: moving[0], open: false });
+    const bar = MeshBuilder.CreateBox("pass light", { width: 1.2, height: 0.1, depth: 0.26 }, this.scene);
+    bar.parent = holder;
+    bar.position.y = 2.56;
+    bar.material = this.materials.glow(color, 1);
+  }
+
+  private middle(block: Block): Vec {
+    return { x: block.x + block.width / 2, z: block.z + block.depth / 2 };
+  }
+
+  /** The turn that faces the open side of a tile. */
+  private towardsRoom(x: number, z: number): number {
+    const sides = [[0, 1, Math.PI], [1, 0, Math.PI / 2], [-1, 0, -Math.PI / 2], [0, -1, 0]];
+    return sides.find(([dx, dz]) => !this.level.solid(x + dx, z + dz))?.[2] ?? 0;
+  }
+
+  /** Places one model many times. */
+  private repeat(name: string, places: Place[]): void {
+    for (const mesh of this.assets.parts(name).fixed) {
+      Materials.prepare(mesh.material);
+      this.place(mesh, places);
+    }
+  }
+
+  private stand(mesh: Mesh, at: Vec, turn = 0): void {
+    Materials.prepare(mesh.material);
+    mesh.position.addInPlace(toWorld(at.x, at.z));
+    mesh.rotation.y = turn;
+    this.casters.push(mesh);
   }
 
   private jungle(): void {
-    const leaves = this.materials.plain("#ffffff", 0.55);
-    leaves.backFaceCulling = false;
-    const make = (name: string, ...shape: [number, number, number, number, number, number[], number[]]): Mesh =>
-      rosette(name, this.scene, leaves, ...shape);
-    const fern = make("fern", 10, 0.95, 0.19, 1.15, 0.75, [0.02, 0.09, 0.02], [0.13, 0.32, 0.06]);
-    const broad = make("broadleaf", 8, 1.05, 0.5, 1.15, 0.75, [0.01, 0.06, 0.03], [0.04, 0.2, 0.07]);
-    const palm = make("palm crown", 12, 2.9, 0.5, 1, 2.1, [0.015, 0.07, 0.02], [0.1, 0.25, 0.05]);
-    const trunk = MeshBuilder.CreateCylinder("trunk", { diameterTop: 0.26, diameterBottom: 0.46, height: 1, tessellation: 8 }, this.scene);
-    trunk.material = this.materials.surface("timber", "#3d3224", 0.9);
-
     const ferns: Place[] = [];
     const broads: Place[] = [];
     const palms: Place[] = [];
-    const trunks: Place[] = [];
     const jitter = (spread: number): number => (this.random() - 0.5) * spread;
     const plant = (list: Place[], x: number, z: number, low: number, high: number, tall = 1): void => {
       list.push({ x: x + 0.5 + jitter(0.8), z: z + 0.5 + jitter(0.8), turn: this.random() * 6.3, size: low + this.random() * (high - low), tall });
     };
     this.each("f", (x, z) => {
-      for (let i = 0; i < 3; i++) plant(ferns, x, z, 0.75, 1, 1.15);
+      for (let i = 0; i < 2; i++) plant(ferns, x, z, 0.95, 1.25, 1.2);
     });
-    const tree = (x: number, z: number): void => {
-      const height = 5 + this.random() * 3;
-      const at = { x: x + 0.5 + jitter(0.6), z: z + 0.5 + jitter(0.6) };
-      trunks.push({ ...at, y: height / 2, tall: height });
-      palms.push({ ...at, y: height, turn: this.random() * 6, size: 0.8 + this.random() * 0.4 });
-    };
+    const tree = (x: number, z: number): void => plant(palms, x, z, 0.85, 1.25);
     this.each("T", (x, z) => {
-      plant(broads, x, z, 1.1, 1.7, 1.5);
-      if (this.random() < 0.6) plant(ferns, x, z, 1.1, 1.6, 1.4);
+      plant(broads, x, z, 1.4, 2.1, 1.3);
+      if (this.random() < 0.5) plant(ferns, x, z, 1.3, 1.9, 1.4);
       // Tall trees only where they cannot stand between the camera and a place to walk.
       const clear = [1, 2, 3, 4].every((row) => this.level.tile(x, z - row) === "T");
       if (clear && this.random() < 0.3) tree(x, z);
     });
-    for (let i = 0; i < 700; i++) {
-      const x = i % 2 ? -1 - this.random() * 16 : this.level.width + this.random() * 16;
+    for (let i = 0; i < 560; i++) {
+      const x = i % 2 ? -1 - this.random() * 13 : this.level.width + this.random() * 13;
       const z = 34 + this.random() * 76;
       if (i % 5 === 0) tree(x, z);
-      else plant(broads, x, z, 1.2, 2, 1.4);
+      else plant(broads, x, z, 1.5, 2.4, 1.3);
     }
     this.each(".", (x, z) => {
-      if (this.random() < 0.1) plant(ferns, x, z, 0.18, 0.34);
+      if (this.random() < 0.08) plant(ferns, x, z, 0.25, 0.42);
     });
-    this.place(fern, ferns);
-    this.place(broad, broads);
-    this.place(palm, palms);
-    this.place(trunk, trunks);
+    this.repeat("fern", ferns);
+    this.repeat("broadleaf", broads);
+    this.repeat("palm", palms);
   }
 
   private placeLamps(): void {
@@ -331,7 +318,6 @@ export class Scenery {
   }
 
   private place(mesh: Mesh, places: Place[]): void {
-    scatter(mesh, places);
-    this.casters.push(mesh);
+    this.casters.push(...scatter(mesh, places));
   }
 }

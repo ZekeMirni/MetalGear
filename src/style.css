@@ -31,6 +31,8 @@ h1 { font-size: clamp(38px, 7vw, 68px); line-height: 1; }
 nav { display: grid; gap: 10px; }
 button { min-height: 46px; padding: 8px 22px; font: inherit; font-weight: 700; text-align: left; color: #14100a; background: var(--brass); border: 0; cursor: pointer; }
 button:hover { background: #efba50; }
+button.quiet { color: var(--ink); background: #ffffff1f; }
+button.quiet:hover { background: #ffffff38; }
 button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 button:disabled { opacity: .55; cursor: progress; }
 dl { display: grid; gap: 4px; }

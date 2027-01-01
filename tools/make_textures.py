@@ -81,7 +81,7 @@ def mud():
         col = mix(col, tone * (.75 + .4 * fine)[..., None], k * .9)
         h = h * (1 - k) + k * (ndimage_mean(h, cx, cy) + .007 + .004 * rib - .004 * v ** 2)
     pool *= smooth(.02, .0, h - .034)
-    col = mix(col, rgb("#1f1a12"), pool * .75)
+    col = mix(col, rgb("#2b2519"), pool * .6)
     h = h * (1 - pool) + pool * .030
     rough = .78 - .3 * mid * (1 - moss) - .1 * moss
     save("mud", col, h, rough * (1 - pool) + .07 * pool)
@@ -136,7 +136,7 @@ def concrete_floor():
     stone = smooth(.78, .9, field(rng, 14, 60, 0))
     col = mix(col, rgb("#a5a797"), stone * .35)
     wet = smooth(.52, .68, field(rng, .25, 4, -1.4))
-    col *= (1 - .42 * wet)[..., None]
+    col *= (1 - .2 * wet)[..., None]
     save("concrete_floor", col, h * (1 - .5 * wet), .72 * (1 - wet) + .14 * wet + .1 * fine)
 
 

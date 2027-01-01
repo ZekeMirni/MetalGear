@@ -8,21 +8,42 @@ import type { Scene } from "@babylonjs/core/scene";
 /** The map counts rows southwards. In the 3D world north is +z. */
 export const toWorld = (x: number, z: number, y = 0): Vector3 => new Vector3(x, y, -z);
 
-export interface Place { x: number; z: number; y?: number; turn?: number; size?: number; tall?: number }
+export interface Place { x: number; z: number; y?: number; turn?: number; size?: number; wide?: number; tall?: number; long?: number }
 
-/** Draws many copies of one mesh at once. */
-export function scatter(mesh: Mesh, places: Place[]): void {
-  const data = new Float32Array(places.length * 16);
-  places.forEach((place, i) => {
-    const size = place.size ?? 1;
-    Matrix.Compose(
-      new Vector3(size, size * (place.tall ?? 1), size),
-      Quaternion.RotationYawPitchRoll(place.turn ?? 0, 0, 0),
-      toWorld(place.x, place.z, place.y ?? 0),
-    ).copyToArray(data, i * 16);
+/** Rows of the map that are drawn or skipped together. */
+const BAND = 12;
+
+/**
+ * Draws many copies of a mesh at once. They are split into bands from north to south,
+ * so that the ones out of view cost nothing. Returns a mesh for each band.
+ */
+export function scatter(mesh: Mesh, places: Place[]): Mesh[] {
+  const bands = new Map<number, Place[]>();
+  for (const place of places) {
+    const band = Math.floor(place.z / BAND);
+    bands.set(band, [...(bands.get(band) ?? []), place]);
+  }
+  const meshes = [...bands].map(([band, members]) => {
+    const copy = new Mesh(`${mesh.name} ${band}`, mesh.getScene());
+    // Babylon keeps the positions of the copies with the geometry, so each band needs its own.
+    mesh.geometry!.copy(copy.name + mesh.getScene().meshes.length).applyToMesh(copy);
+    copy.sideOrientation = mesh.sideOrientation;
+    copy.material = mesh.material;
+    const data = new Float32Array(members.length * 16);
+    members.forEach((place, i) => {
+      const size = place.size ?? 1;
+      Matrix.Compose(
+        new Vector3(size * (place.wide ?? 1), size * (place.tall ?? 1), size * (place.long ?? 1)),
+        Quaternion.RotationYawPitchRoll(place.turn ?? 0, 0, 0),
+        toWorld(place.x, place.z, place.y ?? 0),
+      ).copyToArray(data, i * 16);
+    });
+    copy.thinInstanceSetBuffer("matrix", data, 16, true);
+    copy.thinInstanceRefreshBoundingInfo();
+    return copy;
   });
-  mesh.thinInstanceSetBuffer("matrix", data, 16, true);
-  mesh.thinInstanceRefreshBoundingInfo();
+  mesh.dispose();
+  return meshes;
 }
 
 /** Builds one mesh out of many flat rectangles. Textures run on across all of them, 4 metres a repeat. */
@@ -42,7 +63,7 @@ export class Faces {
   side(x1: number, z1: number, x2: number, z2: number, low: number, high: number): void {
     const length = Math.hypot(x2 - x1, z2 - z1);
     this.add([[x1, high, -z1], [x2, high, -z2], [x2, low, -z2], [x1, low, -z1]], [(z2 - z1) / length, 0, (x2 - x1) / length],
-      (p) => [(p[0] + p[2]) / 4, p[1] / 4]);
+      (p) => [(p[0] + p[2]) / 4, 1 - p[1] / 4]);
   }
 
   build(name: string, scene: Scene, material: Material): Mesh {
@@ -70,49 +91,4 @@ export class Faces {
     if (facing < 0) this.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
     else this.indices.push(first, first + 2, first + 1, first, first + 3, first + 2);
   }
-}
-
-/** A plant made of leaves in a circle. Each leaf rises from the middle and droops towards its tip. */
-export function rosette(name: string, scene: Scene, material: Material, leaves: number, length: number, width: number,
-  rise: number, droop: number, base: number[], tip: number[]): Mesh {
-  const SEGMENTS = 6;
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  for (let leaf = 0; leaf < leaves; leaf++) {
-    const turn = (Math.PI * 2 * leaf) / leaves + 0.35 * Math.sin(leaf * 5.1);
-    const reach = length * (0.85 + 0.15 * Math.sin(leaf * 2.3));
-    for (let s = 0; s <= SEGMENTS; s++) {
-      const t = s / SEGMENTS;
-      const half = width * 0.5 * Math.sin(Math.PI * Math.min(1, t * 0.93 + 0.07));
-      const y = rise * Math.sin(t * Math.PI * 0.6) - droop * t * t;
-      for (const side of [-1, 0, 1]) {
-        const x = half * side;
-        const z = reach * t;
-        positions.push(x * Math.cos(turn) + z * Math.sin(turn), y - Math.abs(side) * half * 0.35, z * Math.cos(turn) - x * Math.sin(turn));
-        colors.push(...base.map((value, i) => value + (tip[i] - value) * t), 1);
-      }
-      if (s === SEGMENTS) continue;
-      const row = positions.length / 3 - 3;
-      for (const side of [0, 1]) {
-        const a = row + side;
-        indices.push(a, a + 3, a + 1, a + 1, a + 3, a + 4);
-      }
-    }
-  }
-  const normals: number[] = [];
-  VertexData.ComputeNormals(positions, indices, normals);
-  // Light every leaf from above, whichever way its triangles face.
-  for (let i = 0; i < normals.length; i += 3) {
-    if (normals[i + 1] < 0) for (let j = 0; j < 3; j++) normals[i + j] *= -1;
-  }
-  const mesh = new Mesh(name, scene);
-  const data = new VertexData();
-  data.positions = positions;
-  data.normals = normals;
-  data.colors = colors;
-  data.indices = indices;
-  data.applyToMesh(mesh);
-  mesh.material = material;
-  return mesh;
 }

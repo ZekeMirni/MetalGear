@@ -10,16 +10,19 @@ import { SpotLight } from "@babylonjs/core/Lights/spotLight";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import { Scene } from "@babylonjs/core/scene";
 import type { Guard } from "../sim/guard";
-import { centre, dist, type Vec } from "../sim/level";
+import { centre, dist } from "../sim/level";
 import type { Camera, Sim, SimEvent } from "../sim/sim";
 import { TUNING as T } from "../sim/tuning";
 import { Effects } from "./effects";
-import { Figure, type Pose } from "./figure";
+import { Assets } from "./assets";
+import { Figure, type Clip } from "./figure";
 import { Materials } from "./materials";
 import { Scenery } from "./scenery";
 import { toWorld } from "./shapes";
@@ -30,7 +33,7 @@ const WARY = Color3.FromHexString("#ff9a2a");
 const ALARM = Color3.FromHexString("#ff2f1c");
 const VIEW = 24;
 
-/** Shows one run of the game. It only reads the simulation and never changes it. */
+/** Shows the game. It only reads the simulation and never changes it. */
 export class Stage {
   readonly scene: Scene;
   private readonly camera: TargetCamera;
@@ -44,14 +47,22 @@ export class Stage {
   private readonly lamps: PointLight[] = [];
   private readonly headlamps: { light: SpotLight; shadows: ShadowGenerator }[] = [];
   private readonly tamsin: Figure;
-  private readonly guards: { guard: Guard; figure: Figure; fan: SightFan }[];
-  private readonly cameras: { camera: Camera; head: Mesh; light: Mesh; fan: SightFan }[];
-  private readonly items: Mesh[];
+  private readonly guards: { figure: Figure; fan: SightFan; lastAim: number }[];
+  private readonly cameras: { head: Mesh; light: Mesh; fan: SightFan }[];
+  private readonly items: TransformNode[];
+  private hurt = 9;
   private readonly materials: Materials;
   private rain = 0.4;
 
-  constructor(private readonly engine: Engine, private readonly sim: Sim) {
+  /** Loads everything, then builds the level. Progress runs from 0 to 1. */
+  static async create(engine: Engine, sim: Sim, progress: (share: number) => void): Promise<Stage> {
     const scene = new Scene(engine);
+    const assets = new Assets(scene);
+    await assets.load(progress);
+    return new Stage(engine, scene, assets, sim);
+  }
+
+  private constructor(private readonly engine: Engine, scene: Scene, assets: Assets, private sim: Sim) {
     this.scene = scene;
     scene.clearColor = new Color4(0.008, 0.018, 0.02, 1);
     scene.ambientColor = Color3.Black();
@@ -82,8 +93,8 @@ export class Stage {
     this.moonShadows.bias = 0.004;
     this.moonShadows.normalBias = 0.03;
 
-    this.materials = new Materials(scene);
-    this.scenery = new Scenery(scene, this.materials, sim.level);
+    this.materials = new Materials(scene, assets);
+    this.scenery = new Scenery(scene, assets, this.materials, sim.level);
     this.effects = new Effects(scene);
 
     for (let i = 0; i < 4; i++) {
@@ -103,27 +114,18 @@ export class Stage {
       this.headlamps.push({ light, shadows });
     }
 
-    this.tamsin = new Figure(scene, this.materials, "tamsin");
+    this.tamsin = new Figure(scene, assets, "tamsin");
     this.tamsin.addGhost("#7fd0ff");
-    this.guards = sim.guards.map((guard) => ({
-      guard, figure: new Figure(scene, this.materials, "guard"),
+    this.guards = sim.guards.map(() => ({
+      figure: new Figure(scene, assets, "guard"), lastAim: 0,
       fan: new SightFan(scene, T.guardSight, (T.guardHalfAngle * Math.PI) / 180, 1.65),
     }));
-    this.cameras = sim.cameras.map((camera) => this.buildCamera(camera));
-    const brandt = new Figure(scene, this.materials, "brandt");
+    this.cameras = sim.cameras.map((camera) => this.buildCamera(camera, assets));
+    const brandt = new Figure(scene, assets, "brandt");
     const spot = centre(sim.level.data.brandt);
     brandt.root.position = toWorld(spot.x, spot.z);
     brandt.root.rotation.y = Math.PI / 2;
-    brandt.update("idle", 0, 1);
-    this.items = sim.items.map((item) => {
-      const ammo = item.kind === "ammo";
-      const mesh = MeshBuilder.CreateBox(item.kind, ammo ? { width: 0.34, height: 0.16, depth: 0.22 } : { width: 0.42, height: 0.03, depth: 0.27 }, scene);
-      const onTable = sim.level.tile(item.pos.x, item.pos.z) === "t";
-      mesh.position = toWorld(item.pos.x, item.pos.z, onTable ? 1.02 : 0.25);
-      mesh.material = this.materials.glow({ yellow: "#ffc62a", blue: "#3f9dff", ammo: "#c97b3a" }[item.kind], ammo ? 0.5 : 1.4);
-      mesh.setEnabled(!item.taken);
-      return mesh;
-    });
+    this.items = sim.items.map((item) => this.buildItem(item, assets));
 
     const people = [this.tamsin, brandt, ...this.guards.map((entry) => entry.figure)].flatMap((figure) => figure.meshes);
     for (const mesh of people) mesh.receiveShadows = true;
@@ -132,7 +134,7 @@ export class Stage {
     for (const { shadows } of this.headlamps) shadows.getShadowMap()!.renderList = casters;
 
     // Nothing in the scenery moves, so it does not need to be worked out again every frame.
-    for (const mesh of this.scenery.casters) if (!mesh.name.startsWith("door")) mesh.freezeWorldMatrix();
+    for (const mesh of this.scenery.casters) if (!["leaf", "rotor"].includes(mesh.name)) mesh.freezeWorldMatrix();
 
     const pipeline = new DefaultRenderingPipeline("look", true, scene, [this.camera]);
     pipeline.samples = 4;
@@ -161,8 +163,14 @@ export class Stage {
     this.moonShadows.getShadowMap()!.refreshRate = 2;
   }
 
-  dispose(): void {
-    this.scene.dispose();
+  /** Shows another run of the same level from its start. */
+  reset(sim: Sim): void {
+    this.sim = sim;
+    this.hurt = 9;
+    this.scenery.reset();
+    this.tamsin.rewind();
+    for (const { figure } of this.guards) figure.rewind();
+    this.focus.copyFrom(this.wantedFocus());
   }
 
   update(events: SimEvent[], dt: number): void {
@@ -177,11 +185,11 @@ export class Stage {
     this.moon.intensity += ((indoors ? 0.7 : 2.4) - this.moon.intensity) * (dt ? inside : 1);
     this.scenery.update(sim.time, dt);
     this.updatePlayer(dt);
-    this.updateGuards(dt);
+    this.updateGuards();
     this.updateCameras();
-    this.items.forEach((mesh, i) => {
-      mesh.setEnabled(!sim.items[i].taken);
-      mesh.rotation.y += dt * 1.4;
+    this.items.forEach((item, i) => {
+      item.setEnabled(!sim.items[i].taken);
+      item.rotation.y += dt * 1.4;
     });
     this.updateLamps();
     this.updateView(dt);
@@ -196,7 +204,10 @@ export class Stage {
     else if (event.type === "noise") this.effects.ring(event.at, event.reach, 0.6);
     else if (event.type === "throw") this.effects.pebble(event.from, event.to);
     else if (event.type === "shot") this.effects.shot(event.from, event.to);
-    else if (event.type === "door") this.scenery.openDoor(event.tiles);
+    else if (event.type === "hurt") {
+      this.hurt = 0;
+      this.tamsin.rewind();
+    } else if (event.type === "door") this.scenery.openDoor(event.tiles);
   }
 
   private updatePlayer(dt: number): void {
@@ -205,37 +216,53 @@ export class Stage {
     root.setEnabled(!player.hidden);
     root.position = toWorld(player.pos.x, player.pos.z);
     root.rotation.y = player.facing;
-    let pose: Pose = player.speed > 0.1 ? "walk" : "idle";
-    if (player.shotAge < 0.5) pose = "aim";
-    else if (player.crouched) pose = "crouch";
-    else if (player.wall) pose = "wall";
-    if (state === "lost") pose = "down";
-    this.tamsin.update(pose, player.speed, dt);
+    this.hurt += dt;
+    let clip: Clip = "idle";
+    let pace = 1;
+    if (state === "lost") clip = "down";
+    else if (player.shotAge < 0.4) clip = "shoot";
+    else if (player.crouched) {
+      clip = player.speed > 0.1 ? "crouch_walk" : "crouch_idle";
+      if (player.speed > 0.1) pace = player.speed / 2.1;
+    } else if (player.wall) clip = "wall";
+    else if (player.speed > 0.1) {
+      clip = "walk";
+      pace = player.speed / 4.2;
+    } else if (this.hurt < 0.5) clip = "hit";
+    else if (player.shotAge < 1.2) clip = "aim";
+    this.tamsin.play(clip, pace);
     const eye = { x: this.camera.position.x, z: -this.camera.position.z };
     this.tamsin.showGhost(this.sim.concealed() || !this.sim.level.clear(player.pos, 0.9, eye, this.camera.position.y));
   }
 
-  private updateGuards(dt: number): void {
+  private updateGuards(): void {
     const { sim } = this;
-    const near = this.guards
-      .filter(({ guard }) => !guard.out && dist(guard.pos, sim.player.pos) < VIEW)
-      .sort((a, b) => dist(a.guard.pos, sim.player.pos) - dist(b.guard.pos, sim.player.pos));
-    for (const { guard, figure, fan } of this.guards) {
+    const near = sim.guards
+      .filter((guard) => !guard.out && dist(guard.pos, sim.player.pos) < VIEW)
+      .sort((a, b) => dist(a.pos, sim.player.pos) - dist(b.pos, sim.player.pos));
+    sim.guards.forEach((guard, i) => {
+      const entry = this.guards[i];
+      const { figure, fan } = entry;
       const close = dist(guard.pos, sim.player.pos) < VIEW + 6;
-      figure.root.setEnabled(close);
+      figure.setNear(close);
       if (!close || guard.out) fan.hide();
-      if (!close) continue;
+      if (!close) return;
       figure.root.position = toWorld(guard.pos.x, guard.pos.z);
       figure.root.rotation.y = guard.facing;
-      const aiming = guard.state === "alarm" && guard.seesPlayer;
-      figure.update(guard.out ? "down" : aiming ? "aim" : guard.speed > 0.1 ? "walk" : "idle", guard.speed, dt);
+      const fired = guard.aim > entry.lastAim + 0.5 && guard.state === "alarm";
+      entry.lastAim = guard.aim;
+      if (fired) figure.rewind();
+      if (guard.out) figure.play("down");
+      else if (guard.state === "alarm" && guard.seesPlayer) figure.play(T.guardShotEvery - guard.aim < 0.4 ? "shoot" : "aim");
+      else if (guard.speed > 3) figure.play("run", guard.speed / 3.7);
+      else if (guard.speed > 0.1) figure.play("walk", guard.speed / 1.9);
+      else figure.play("idle");
       if (!guard.out) fan.show(sim.level, guard.pos, guard.facing, this.mood(guard).scale(0.5));
-    }
+    });
     this.headlamps.forEach(({ light }, i) => {
-      const entry = near[i];
-      light.setEnabled(!!entry);
-      if (!entry) return;
-      const { guard } = entry;
+      const guard = near[i];
+      light.setEnabled(!!guard);
+      if (!guard) return;
       const ahead = new Vector3(Math.sin(guard.facing), 0, Math.cos(guard.facing));
       light.position = toWorld(guard.pos.x, guard.pos.z, 1.5).addInPlace(ahead.scale(0.35));
       light.direction = ahead.add(new Vector3(0, -0.2, 0)).normalize();
@@ -251,17 +278,19 @@ export class Stage {
   }
 
   private updateCameras(): void {
-    for (const { camera, head, light, fan } of this.cameras) {
+    this.cameras.forEach(({ head, light, fan }, i) => {
+      const camera = this.sim.cameras[i];
       head.rotation.y = camera.facing;
       light.setEnabled(!camera.broken);
       if (camera.broken) {
         head.rotation.x = 0.9;
         fan.hide();
-        continue;
+        return;
       }
+      head.rotation.x = 0.25;
       if (dist(camera.pos, this.sim.player.pos) > VIEW) fan.hide();
       else fan.show(this.sim.level, camera.pos, camera.facing, Color3.Lerp(new Color3(0.35, 0.75, 0.9), ALARM, camera.awareness).scale(0.5));
-    }
+    });
   }
 
   /** Only the lamps nearest to the player light the scene, fading as they come and go. */
@@ -300,20 +329,53 @@ export class Stage {
     this.moon.position = this.focus.subtract(this.moon.direction.scale(40));
   }
 
-  private buildCamera(camera: Camera): { camera: Camera; head: Mesh; light: Mesh; fan: SightFan } {
-    const at = ({ y }: { y: number }): Vector3 => toWorld(camera.pos.x, camera.pos.z, y);
-    const pole = MeshBuilder.CreateCylinder("camera pole", { diameter: 0.09, height: 2.4 }, this.scene);
-    pole.position = at({ y: 1.2 });
+  private buildItem(item: Sim["items"][number], assets: Assets): TransformNode {
+    const { level } = this.sim;
+    const holder = new TransformNode(item.kind, this.scene);
+    const onTable = level.tile(item.pos.x, item.pos.z) === "t";
+    const height = onTable ? 0.94 : 0.02;
+    holder.position = toWorld(item.pos.x, item.pos.z, height);
+    const color = { yellow: "#ffbe1a", blue: "#3b93ff", ammo: "#d98a45" }[item.kind];
+    for (const mesh of assets.parts(item.kind === "ammo" ? "ammo" : "keycard").fixed) {
+      mesh.parent = holder;
+      mesh.scaling.setAll(item.kind === "ammo" ? 2 : 3);
+      mesh.position.y = 0.12;
+      // Passes share one picture, so colour tells them apart.
+      const material = (mesh.material as PBRMaterial).clone(item.kind);
+      Materials.prepare(material);
+      if (item.kind !== "ammo") {
+        material.albedoColor = Color3.FromHexString(color).toLinearSpace();
+        material.emissiveColor = Color3.FromHexString(color).toLinearSpace().scale(0.35);
+      }
+      mesh.material = material;
+    }
+    const ring = MeshBuilder.CreateTorus("item ring", { diameter: 0.62, thickness: 0.03, tessellation: 28 }, this.scene);
+    ring.parent = holder;
+    ring.position.y = 0.03;
+    ring.material = this.materials.glow(color, 1.4);
+    return holder;
+  }
+
+  private buildCamera(camera: Camera, assets: Assets): { head: Mesh; light: Mesh; fan: SightFan } {
+    const pole = MeshBuilder.CreateCylinder("camera pole", { diameter: 0.1, height: 2.5 }, this.scene);
+    pole.position = toWorld(camera.pos.x, camera.pos.z, 1.25);
     pole.material = this.materials.plain("#2c2f2b", 0.6, 0.5);
-    const head = MeshBuilder.CreateBox("camera head", { width: 0.24, height: 0.2, depth: 0.5 }, this.scene);
-    head.position = at({ y: 2.45 });
-    head.rotation.x = 0.35;
-    head.material = this.materials.plain("#b9bdb2", 0.4, 0.2);
-    const light = MeshBuilder.CreateSphere("camera light", { diameter: 0.1, segments: 6 }, this.scene);
+    const mount = new TransformNode("camera mount", this.scene);
+    mount.position = toWorld(camera.pos.x, camera.pos.z, 2.1);
+    const { fixed, moving } = assets.parts("camera", ["head"]);
+    for (const mesh of [...fixed, ...moving]) {
+      Materials.prepare(mesh.material);
+      mesh.parent = mount;
+      mesh.scaling.setAll(1.5);
+    }
+    fixed.forEach((mesh) => { mesh.rotation.y = camera.base; });
+    const head = moving[0];
+    head.position.scaleInPlace(1.5);
+    const light = MeshBuilder.CreateSphere("camera light", { diameter: 0.09, segments: 6 }, this.scene);
     light.parent = head;
-    light.position.set(0, 0.12, 0.2);
+    light.position.set(0, 0.16, 0.08);
     light.material = this.materials.glow("#ff3a24", 3);
-    return { camera, head, light, fan: new SightFan(this.scene, T.cameraSight, (T.cameraHalfAngle * Math.PI) / 180, 2.4) };
+    return { head, light, fan: new SightFan(this.scene, T.cameraSight, (T.cameraHalfAngle * Math.PI) / 180, 2.4) };
   }
 }
 
@@ -323,4 +385,3 @@ export const nearestThreat = (sim: Sim): "alarm" | "curious" | "calm" => {
   return wary || sim.cameras.some((camera) => camera.awareness > 0.05) ? "curious" : "calm";
 };
 
-export type { Vec };

@@ -2,9 +2,9 @@
 
 A 3D stealth game for the browser, built with Babylon.js and TypeScript. River surveyor Tamsin Roe slips past a hired garrison to find out who is inside the Orrin Dam. The story, people, places and level are original.
 
-This first version has four connected areas: the riverbank, the workers' camp, the intake yard and the turbine hall. Models and surfaces are placeholders, and there is no sound yet.
+This first version has four connected areas: the riverbank, the workers' camp, the intake yard and the turbine hall. The models, textures, music and sounds are original too.
 
-![Hiding in ferns in the workers' camp](docs/camp.png)
+![Hiding in ferns in the workers' camp](docs/camp.jpg)
 
 ## Run it on your computer
 
@@ -43,7 +43,8 @@ Open the address that it prints. `npm run build` makes a `dist` folder that you 
 - `src/level/orrin.txt` is the map, one character per square metre. `src/sim/level.ts` lists the solid characters. `f` is ferns, `,` and `_` are concrete and metal floor.
 - `src/level/orrin.ts` holds guard routes, cameras, items and telephone lines.
 - `src/sim/tuning.ts` holds speeds, sight, noise, damage and alarm time.
-- `src/sim` is the game itself and knows nothing about graphics. `src/view` draws it.
+- `src/sim` is the game itself and knows nothing about graphics. `src/view` draws it, and `src/sound.ts` plays it.
+- `assets/README.md` lists the models, clips, textures and sounds, and says how to rebuild them.
 
 ## Tests
 

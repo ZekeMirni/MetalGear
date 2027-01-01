@@ -3,6 +3,7 @@ import { Hud } from "./hud";
 import { Controls } from "./input";
 import { orrin } from "./level/orrin";
 import { Sim, type Checkpoint, type SimEvent } from "./sim/sim";
+import { Sound } from "./sound";
 import { Stage } from "./view/stage";
 
 const STEP = 1 / 60;
@@ -15,6 +16,7 @@ const start = find<HTMLButtonElement>("start");
 
 const controls = new Controls();
 const hud = new Hud();
+const sound = new Sound();
 let playing = false;
 let started = false;
 let simple = false;
@@ -43,7 +45,7 @@ function play(): void {
   playing = true;
 }
 
-function boot(): void {
+async function boot(): Promise<void> {
   let engine: Engine;
   try {
     engine = new Engine(find<HTMLCanvasElement>("view"), true, { stencil: false, powerPreference: "high-performance" }, false);
@@ -53,22 +55,32 @@ function boot(): void {
     return;
   }
   let sim = new Sim(orrin);
-  let stage = new Stage(engine, sim);
+  let stage: Stage;
+  try {
+    stage = await Stage.create(engine, sim, (share) => { start.textContent = `Loading ${Math.round(share * 100)}%`; });
+  } catch (error) {
+    console.error(error);
+    find("detail").textContent = "Part of the game could not be loaded. Check the connection and reload the page.";
+    start.textContent = "Can't start";
+    return;
+  }
 
   const begin = (from?: Checkpoint): void => {
     if (started) {
-      stage.dispose();
       sim = new Sim(orrin, from);
-      stage = new Stage(engine, sim);
-      if (simple) stage.simplify();
+      stage.reset(sim);
       hud.reset();
+      sound.forget();
     }
     started = true;
+    sound.start();
     play();
   };
   resume.addEventListener("click", play);
   retry.addEventListener("click", () => begin(sim.checkpoint));
   start.addEventListener("click", () => begin());
+  const mute = find<HTMLButtonElement>("sound");
+  mute.addEventListener("click", () => { mute.textContent = sound.toggle() ? "Sound: on" : "Sound: off"; });
   addEventListener("resize", () => engine.resize());
   addEventListener("blur", () => { if (playing) pause(); });
 
@@ -90,6 +102,7 @@ function boot(): void {
         events.push(...sim.takeEvents());
       }
       hud.update(sim, events, dt);
+      sound.update(sim, events, dt);
       if (sim.state === "won") {
         openMenu("The woman in the wall", `She doesn't look up from the drill. "You took your time," she says. "Hold the lamp."\n${
           sim.alarm.count ? `Alarms raised: ${sim.alarm.count}.` : "Nobody knew you were there."} Time: ${Math.floor(sim.time / 60)} min ${Math.round(sim.time % 60)} s.`,
@@ -104,13 +117,20 @@ function boot(): void {
         stage.simplify();
       }
     }
+    if (!playing) sound.menu();
+    // Paused people hold still.
+    stage.scene.animationTimeScale = playing || sim.state !== "playing" ? 1 : 0;
     stage.update(events, playing || sim.state !== "playing" ? dt : 0);
     stage.render();
   });
+  // The first frames prepare the graphics. Wait for that, but never forever.
+  start.textContent = "Getting ready";
+  const giveUp = performance.now() + 15000;
+  while (!stage.scene.isReady() && performance.now() < giveUp) await new Promise((done) => setTimeout(done, 100));
   start.disabled = false;
   start.textContent = "Start";
   start.focus();
   if (import.meta.env.DEV) Object.assign(window, { game: { get sim() { return sim; }, get stage() { return stage; }, engine } });
 }
 
-boot();
+void boot();
