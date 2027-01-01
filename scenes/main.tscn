@@ -1,0 +1,31 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://scripts/game.gd" id="1"]
+[ext_resource type="PackedScene" path="res://scenes/level.tscn" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="3"]
+[ext_resource type="PackedScene" path="res://scenes/guard.tscn" id="4"]
+[ext_resource type="Script" path="res://scripts/follow_camera.gd" id="5"]
+[ext_resource type="Script" path="res://scripts/hud.gd" id="6"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Level" parent="." instance=ExtResource("2")]
+
+[node name="Player" parent="." instance=ExtResource("3")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0, 16)
+
+[node name="Guard" parent="." node_paths=PackedStringArray("route") instance=ExtResource("4")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0, -6.5)
+route = NodePath("../Level/PatrolRoute")
+
+[node name="Camera" type="Camera3D" parent="." node_paths=PackedStringArray("target")]
+current = true
+fov = 42.0
+script = ExtResource("5")
+target = NodePath("../Player")
+
+[node name="Hud" type="CanvasLayer" parent="." node_paths=PackedStringArray("game", "guard")]
+script = ExtResource("6")
+game = NodePath("..")
+guard = NodePath("../Guard")
