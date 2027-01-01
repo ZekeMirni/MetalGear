@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Monsoon Ops</title>
+<meta name="claude:search" content="Monsoon Ops, a playable 3D stealth game in the browser. Guide a surveyor through a rainy jungle riverbank, a camp, a yard and a turbine hall, hiding from guards and cameras seen from a high tilted camera. Dark, wet night scenes with lamplight. Played with keyboard or gamepad.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<canvas id="view" aria-label="Game view"></canvas>
+<div id="hud" hidden>
+  <p id="objective"></p>
+  <p id="status"></p>
+  <div id="vitals"><div id="health"><i></i></div><p id="ammo"></p><p id="passes"></p></div>
+  <p id="stance"></p>
+  <p id="rain">Heavy rain: sound carries less far</p>
+  <p id="area"></p>
+  <p id="prompt"></p>
+  <p id="talk" aria-live="polite"></p>
+</div>
+<main id="menu">
+  <h1 id="title">Monsoon Ops</h1>
+  <p id="detail">Five river gauges went silent in one night. Find out who is inside the Orrin Dam.</p>
+  <nav>
+    <button id="resume">Resume</button>
+    <button id="retry">Try again from the last telephone</button>
+    <button id="start" disabled>Loading</button>
+    <button id="sound" class="quiet">Sound: on</button>
+  </nav>
+  <dl>
+    <div><dt>WASD or arrows</dt><dd>Move</dd></div>
+    <div><dt>C</dt><dd>Crouch or stand</dd></div>
+    <div><dt>Space</dt><dd>Press against a wall</dd></div>
+    <div><dt>E</dt><dd>Use, hide, knock out from behind</dd></div>
+    <div><dt>Q</dt><dd>Throw a pebble</dd></div>
+    <div><dt>F</dt><dd>Shoot</dd></div>
+    <div><dt>Esc or P</dt><dd>Menu</dd></div>
+  </dl>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
